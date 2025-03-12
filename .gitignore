@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+instance/
+*.db
+.DS_Store
+Thumbs.db
+*.log
+brag-output/work/frames/
+brag-output/work/edge-profile/
