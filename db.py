@@ -1,0 +1,155 @@
+import json
+import os
+import sqlite3
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+INSTANCE_DIR = os.path.join(BASE_DIR, "instance")
+DB_PATH = os.path.join(INSTANCE_DIR, "nova.db")
+
+SEED_PRODUCTS = [
+    ("nv-01", "Heavyweight Boxy Tee", "Men", "tee", 899, 1299, 4.8, "BESTSELLER", "240 GSM Combed Cotton",
+     "Dropped shoulder boxy fit pre-shrunk for daily rotation.", ["#1e1e22", "#d8d3c8", "#4d6052"], ["S", "M", "L", "XL", "XXL"], 34, 1),
+    ("nv-02", "Relaxed Linen Camp Shirt", "Men", "shirt", 1499, 1999, 4.7, "NEW", "55% Linen / 45% Cotton",
+     "Breathable open-collar weave built for humid Indian summers.", ["#eae3d5", "#5f7a8a", "#3a3f38"], ["M", "L", "XL", "XXL"], 22, 2),
+    ("nv-03", "Tapered Cargo Chinos", "Men", "trouser", 1599, 2299, 4.6, "", "Stretch Cotton Twill",
+     "Six-pocket utility cut with subtle taper below the knee.", ["#635b4c", "#23262b", "#404f42"], ["S", "M", "L", "XL", "XXL"], 18, 3),
+    ("nv-04", "Structured Utility Overshirt", "Men", "jacket", 2499, 3299, 4.9, "LIMITED", "290 GSM Brushed Twill",
+     "Matte snap hardware and dual chest pockets for clean layering.", ["#465041", "#20242c", "#96795e"], ["M", "L", "XL"], 11, 4),
+
+    ("nv-05", "Ribbed Mock-Neck Top", "Women", "tee", 799, 1199, 4.7, "BESTSELLER", "220 GSM Cotton Rib",
+     "Soft sculpted neckline that pairs effortlessly with wide-leg bottoms.", ["#8b4a3c", "#1f1f24", "#e6dfd5"], ["XS", "S", "M", "L"], 29, 5),
+    ("nv-06", "Crisp Poplin Boyfriend Shirt", "Women", "shirt", 1399, 1899, 4.6, "", "Organic Cotton Poplin",
+     "Relaxed menswear-inspired drape with curved hem.", ["#dbe4ee", "#f3f1ec", "#2e3d4f"], ["XS", "S", "M", "L", "XL"], 20, 6),
+    ("nv-07", "Pleated Wide-Leg Trousers", "Women", "trouser", 1699, 2399, 4.8, "NEW", "Fluid Poly-Viscose",
+     "High-waist front pleats with crisp drape and side zip.", ["#262528", "#b9ab97", "#48515c"], ["XS", "S", "M", "L", "XL"], 17, 7),
+    ("nv-08", "Relaxed Midi Shirt Dress", "Women", "dress", 2199, 2999, 4.9, "LIMITED", "Washed Cotton Slub",
+     "Belted waist tie, side pockets, and ankle-skimming silhouette.", ["#7c4c3e", "#2b323b", "#dfd4c3"], ["XS", "S", "M", "L"], 14, 8),
+
+    ("nv-09", "Essential Oversized Hoodie", "Unisex", "hoodie", 1899, 2699, 4.9, "BESTSELLER", "360 GSM Brushed Fleece",
+     "Double-lined hood, zero-twist drawstrings, and kangaroo pocket.", ["#2f3640", "#8c5a44", "#cbd0d6"], ["S", "M", "L", "XL", "XXL"], 26, 9),
+    ("nv-10", "Zip-Through Terry Hoodie", "Unisex", "hoodie", 2099, 2899, 4.7, "", "340 GSM Loopback Terry",
+     "Two-way metal zipper designed for effortless travel layering.", ["#32363e", "#6d747e", "#6b3c35"], ["S", "M", "L", "XL"], 19, 10),
+    ("nv-11", "Matte Nylon Bomber Jacket", "Unisex", "jacket", 2799, 3799, 4.8, "NEW", "Water-Repellent Nylon",
+     "Lightweight shell with ribbed cuffs and internal welt pocket.", ["#272b33", "#536154", "#734137"], ["S", "M", "L", "XL"], 12, 11),
+    ("nv-12", "Studio Graphic Boxy Tee", "Unisex", "tee", 999, 1499, 4.5, "", "230 GSM Bio-Washed Cotton",
+     "Minimal tonal chest print on heavyweight unisex jersey.", ["#f0ece3", "#1c1f24", "#556473"], ["S", "M", "L", "XL"], 31, 12),
+
+    ("nv-13", "Twill 6-Panel Studio Cap", "Accessories", "cap", 549, 799, 4.7, "BESTSELLER", "Washed Cotton Twill",
+     "Unstructured curved brim with brushed metal adjuster clasp.", ["#2b2d31", "#9b4d34", "#d6cdb8"], ["OS"], 45, 13),
+    ("nv-14", "Heavy Canvas Daily Tote", "Accessories", "tote", 699, 1099, 4.8, "NEW", "14 oz Cotton Canvas",
+     "Fits a 16-inch laptop with reinforced straps and inner sleeve.", ["#e2dac9", "#242428", "#4d6052"], ["OS"], 38, 14),
+    ("nv-15", "Merino Ribbed Watch Beanie", "Accessories", "beanie", 649, 999, 4.6, "", "Fine Cotton-Merino Knit",
+     "Breathable cuff knit engineered for mild winters and late rides.", ["#23262d", "#7b4336", "#5e6a5e"], ["OS"], 28, 15),
+    ("nv-16", "Braided Webbing Utility Belt", "Accessories", "belt", 599, 899, 4.5, "", "High-Tensile Cotton Web",
+     "Anodized matte buckle with infinite micro-adjustable fit.", ["#222225", "#5a5343", "#3e4b40"], ["OS"], 40, 16),
+]
+
+SEED_PROMOS = [
+    ("NOVA10", "percent", 10, 0, 1),
+    ("FIRST200", "flat", 200, 1499, 1),
+]
+
+
+def get_conn():
+    os.makedirs(INSTANCE_DIR, exist_ok=True)
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON;")
+    return conn
+
+
+def init_db():
+    with get_conn() as conn:
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS products (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                section TEXT NOT NULL,
+                garment_type TEXT NOT NULL,
+                price INTEGER NOT NULL,
+                mrp INTEGER NOT NULL,
+                rating REAL NOT NULL,
+                tag TEXT DEFAULT '',
+                fabric TEXT NOT NULL,
+                description TEXT NOT NULL,
+                colors_json TEXT NOT NULL,
+                sizes_json TEXT NOT NULL,
+                stock INTEGER NOT NULL DEFAULT 20,
+                created_order INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS promos (
+                code TEXT PRIMARY KEY,
+                discount_type TEXT NOT NULL,
+                value INTEGER NOT NULL,
+                min_subtotal INTEGER NOT NULL DEFAULT 0,
+                active INTEGER NOT NULL DEFAULT 1
+            );
+
+            CREATE TABLE IF NOT EXISTS cart_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                product_id TEXT NOT NULL,
+                size TEXT NOT NULL,
+                color TEXT NOT NULL,
+                qty INTEGER NOT NULL DEFAULT 1,
+                UNIQUE(session_id, product_id, size, color),
+                FOREIGN KEY(product_id) REFERENCES products(id)
+            );
+
+            CREATE TABLE IF NOT EXISTS wishlist (
+                session_id TEXT NOT NULL,
+                product_id TEXT NOT NULL,
+                PRIMARY KEY(session_id, product_id),
+                FOREIGN KEY(product_id) REFERENCES products(id)
+            );
+
+            CREATE TABLE IF NOT EXISTS orders (
+                order_id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                customer_name TEXT NOT NULL,
+                phone TEXT NOT NULL,
+                pincode TEXT NOT NULL,
+                address TEXT NOT NULL,
+                city TEXT NOT NULL,
+                state TEXT NOT NULL,
+                payment_method TEXT NOT NULL,
+                payment_status TEXT NOT NULL,
+                promo_code TEXT DEFAULT '',
+                subtotal INTEGER NOT NULL,
+                discount INTEGER NOT NULL,
+                shipping INTEGER NOT NULL,
+                total INTEGER NOT NULL,
+                status TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS order_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                order_id TEXT NOT NULL,
+                product_id TEXT NOT NULL,
+                product_name TEXT NOT NULL,
+                size TEXT NOT NULL,
+                color TEXT NOT NULL,
+                unit_price INTEGER NOT NULL,
+                qty INTEGER NOT NULL,
+                FOREIGN KEY(order_id) REFERENCES orders(order_id)
+            );
+        """)
+
+        for p in SEED_PRODUCTS:
+            conn.execute("""
+                INSERT OR IGNORE INTO products
+                (id, name, section, garment_type, price, mrp, rating, tag, fabric, description, colors_json, sizes_json, stock, created_order)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9],
+                json.dumps(p[10]), json.dumps(p[11]), p[12], p[13]
+            ))
+
+        for pr in SEED_PROMOS:
+            conn.execute("""
+                INSERT OR IGNORE INTO promos (code, discount_type, value, min_subtotal, active)
+                VALUES (?, ?, ?, ?, ?)
+            """, pr)
+        conn.commit()
