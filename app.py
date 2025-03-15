@@ -1,0 +1,485 @@
+import json
+import os
+import re
+import secrets
+import uuid
+from datetime import datetime, timedelta
+from flask import Flask, jsonify, render_template, request, session
+from db import INSTANCE_DIR, get_conn, init_db
+
+app = Flask(__name__)
+
+
+def load_secret_key():
+    env_key = os.environ.get("NOVA_SECRET_KEY")
+    if env_key:
+        return env_key
+    os.makedirs(INSTANCE_DIR, exist_ok=True)
+    key_file = os.path.join(INSTANCE_DIR, ".secret_key")
+    if os.path.exists(key_file):
+        with open(key_file, "r", encoding="utf-8") as fh:
+            return fh.read().strip()
+    key = secrets.token_hex(24)
+    with open(key_file, "w", encoding="utf-8") as fh:
+        fh.write(key)
+    return key
+
+
+app.secret_key = load_secret_key()
+app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=14)
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+
+SECTIONS = ("Men", "Women", "Unisex", "Accessories")
+SORT_MAP = {
+    "featured": "created_order ASC",
+    "price_asc": "price ASC, created_order ASC",
+    "price_desc": "price DESC, created_order ASC",
+    "rating": "rating DESC, created_order ASC",
+    "discount": "(CAST(mrp - price AS REAL) / mrp) DESC, created_order ASC",
+    "newest": "created_order DESC",
+}
+FREE_SHIP_THRESHOLD = 1999
+SHIPPING_FEE = 99
+ONLINE_METHODS = {"UPI", "Card", "NetBanking", "Wallet"}
+
+
+def get_sid():
+    if "nova_sid" not in session:
+        session["nova_sid"] = str(uuid.uuid4())
+        session.permanent = True
+    return session["nova_sid"]
+
+
+def row_to_product(row):
+    discount_pct = round(((row["mrp"] - row["price"]) / row["mrp"]) * 100) if row["mrp"] > row["price"] else 0
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "section": row["section"],
+        "type": row["garment_type"],
+        "price": row["price"],
+        "mrp": row["mrp"],
+        "discount_pct": discount_pct,
+        "rating": row["rating"],
+        "tag": row["tag"],
+        "fabric": row["fabric"],
+        "description": row["description"],
+        "colors": json.loads(row["colors_json"]),
+        "sizes": json.loads(row["sizes_json"]),
+        "stock": row["stock"],
+    }
+
+
+def build_cart_payload(conn, sid):
+    rows = conn.execute("""
+        SELECT c.id, c.product_id, c.size, c.color, c.qty,
+               p.name, p.section, p.garment_type, p.price, p.mrp, p.stock
+        FROM cart_items c
+        JOIN products p ON p.id = c.product_id
+        WHERE c.session_id = ?
+        ORDER BY c.id DESC
+    """, (sid,)).fetchall()
+
+    items = []
+    subtotal = 0
+    count = 0
+    for r in rows:
+        line_total = r["price"] * r["qty"]
+        subtotal += line_total
+        count += r["qty"]
+        items.append({
+            "id": r["id"],
+            "product_id": r["product_id"],
+            "name": r["name"],
+            "section": r["section"],
+            "type": r["garment_type"],
+            "size": r["size"],
+            "color": r["color"],
+            "price": r["price"],
+            "mrp": r["mrp"],
+            "qty": r["qty"],
+            "line_total": line_total,
+            "stock": r["stock"],
+        })
+
+    promo_code = session.get("nova_promo", "")
+    discount = 0
+    promo_note = ""
+    if promo_code and subtotal > 0:
+        promo = conn.execute(
+            "SELECT code, discount_type, value, min_subtotal FROM promos WHERE code = ? AND active = 1",
+            (promo_code,),
+        ).fetchone()
+        if promo and subtotal >= promo["min_subtotal"]:
+            if promo["discount_type"] == "percent":
+                discount = round(subtotal * (promo["value"] / 100.0))
+                promo_note = f"{promo['code']} applied ({promo['value']}% off)."
+            else:
+                discount = min(subtotal, promo["value"])
+                promo_note = f"{promo['code']} applied (Rs. {promo['value']} off)."
+        else:
+            promo_note = f"Add Rs. {promo['min_subtotal'] - subtotal} more to keep {promo_code}." if promo else ""
+            promo_code = ""
+    net = max(0, subtotal - discount)
+    shipping = 0 if (net == 0 or net >= FREE_SHIP_THRESHOLD) else SHIPPING_FEE
+    return {
+        "items": items,
+        "count": count,
+        "subtotal": subtotal,
+        "promo_code": promo_code,
+        "promo_note": promo_note,
+        "discount": discount,
+        "shipping": shipping,
+        "free_ship_threshold": FREE_SHIP_THRESHOLD,
+        "total": net + shipping,
+    }
+
+
+@app.route("/")
+def index():
+    get_sid()
+    return render_template("index.html")
+
+
+@app.route("/api/health")
+def health():
+    return jsonify({
+        "status": "ok",
+        "database": "sqlite",
+        "cod_service": "operational",
+        "online_payment_gateway": "down",
+        "gateway_message": "Online payment servers are currently experiencing an outage (HTTP 503). COD remains live.",
+    })
+
+
+@app.route("/api/sections")
+def sections_summary():
+    with get_conn() as conn:
+        rows = conn.execute("""
+            SELECT section, COUNT(*) AS item_count, MIN(price) AS starting_price
+            FROM products
+            GROUP BY section
+        """).fetchall()
+    by_sec = {r["section"]: {"section": r["section"], "count": r["item_count"], "starting_price": r["starting_price"]} for r in rows}
+    ordered = [by_sec[s] for s in SECTIONS if s in by_sec]
+    return jsonify({"sections": ordered})
+
+
+@app.route("/api/products")
+def list_products():
+    section = request.args.get("section", "All").strip()
+    search = request.args.get("search", "").strip()
+    sort_key = request.args.get("sort", "featured").strip()
+    min_price = request.args.get("min_price", type=int)
+    max_price = request.args.get("max_price", type=int)
+
+    clauses = []
+    params = []
+    if section and section != "All":
+        clauses.append("section = ?")
+        params.append(section)
+    if search:
+        like = f"%{search}%"
+        clauses.append("(name LIKE ? OR section LIKE ? OR fabric LIKE ? OR description LIKE ?)")
+        params.extend([like, like, like, like])
+    if min_price is not None:
+        clauses.append("price >= ?")
+        params.append(min_price)
+    if max_price is not None:
+        clauses.append("price <= ?")
+        params.append(max_price)
+
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    order_sql = SORT_MAP.get(sort_key, SORT_MAP["featured"])
+
+    with get_conn() as conn:
+        rows = conn.execute(f"SELECT * FROM products {where_sql} ORDER BY {order_sql}", params).fetchall()
+        bounds = conn.execute("SELECT MIN(price) AS min_p, MAX(price) AS max_p FROM products").fetchone()
+    return jsonify({
+        "products": [row_to_product(r) for r in rows],
+        "count": len(rows),
+        "price_bounds": {"min": bounds["min_p"] or 0, "max": bounds["max_p"] or 3000},
+    })
+
+
+@app.route("/api/products/<product_id>")
+def product_detail(product_id):
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM products WHERE id = ?", (product_id,)).fetchone()
+    if not row:
+        return jsonify({"ok": False, "message": "Product not found."}), 404
+    return jsonify({"ok": True, "product": row_to_product(row)})
+
+
+@app.route("/api/cart", methods=["GET"])
+def get_cart():
+    sid = get_sid()
+    with get_conn() as conn:
+        return jsonify(build_cart_payload(conn, sid))
+
+
+@app.route("/api/cart", methods=["POST"])
+def add_to_cart():
+    sid = get_sid()
+    data = request.get_json(silent=True) or {}
+    product_id = str(data.get("product_id", "")).strip()
+    qty = max(1, min(10, int(data.get("qty", 1) or 1)))
+
+    with get_conn() as conn:
+        prod = conn.execute("SELECT * FROM products WHERE id = ?", (product_id,)).fetchone()
+        if not prod:
+            return jsonify({"ok": False, "message": "Product not found."}), 404
+        if prod["stock"] <= 0:
+            return jsonify({"ok": False, "message": "This item is currently out of stock."}), 409
+        colors = json.loads(prod["colors_json"])
+        sizes = json.loads(prod["sizes_json"])
+        color = data.get("color") if data.get("color") in colors else colors[0]
+        size = data.get("size") if data.get("size") in sizes else ("M" if "M" in sizes else sizes[0])
+
+        existing = conn.execute(
+            "SELECT id, qty FROM cart_items WHERE session_id = ? AND product_id = ? AND size = ? AND color = ?",
+            (sid, product_id, size, color),
+        ).fetchone()
+        if existing:
+            new_qty = min(prod["stock"], existing["qty"] + qty)
+            conn.execute("UPDATE cart_items SET qty = ? WHERE id = ?", (new_qty, existing["id"]))
+        else:
+            conn.execute(
+                "INSERT INTO cart_items (session_id, product_id, size, color, qty) VALUES (?, ?, ?, ?, ?)",
+                (sid, product_id, size, color, min(prod["stock"], qty)),
+            )
+        conn.commit()
+        payload = build_cart_payload(conn, sid)
+    payload["ok"] = True
+    payload["message"] = f"Added {prod['name']} ({size}) to your bag."
+    return jsonify(payload), 201
+
+
+@app.route("/api/cart/<int:item_id>", methods=["PATCH"])
+def update_cart_item(item_id):
+    sid = get_sid()
+    data = request.get_json(silent=True) or {}
+    delta = data.get("delta")
+
+    with get_conn() as conn:
+        row = conn.execute("""
+            SELECT c.id, c.qty, p.stock FROM cart_items c
+            JOIN products p ON p.id = c.product_id
+            WHERE c.id = ? AND c.session_id = ?
+        """, (item_id, sid)).fetchone()
+        if not row:
+            return jsonify({"ok": False, "message": "Cart item not found."}), 404
+        new_qty = row["qty"] + int(delta) if delta is not None else int(data.get("qty", row["qty"]))
+        if new_qty <= 0:
+            conn.execute("DELETE FROM cart_items WHERE id = ? AND session_id = ?", (item_id, sid))
+        else:
+            conn.execute("UPDATE cart_items SET qty = ? WHERE id = ? AND session_id = ?", (min(row["stock"], new_qty), item_id, sid))
+        conn.commit()
+        return jsonify(build_cart_payload(conn, sid))
+
+
+@app.route("/api/cart/<int:item_id>", methods=["DELETE"])
+def delete_cart_item(item_id):
+    sid = get_sid()
+    with get_conn() as conn:
+        conn.execute("DELETE FROM cart_items WHERE id = ? AND session_id = ?", (item_id, sid))
+        conn.commit()
+        return jsonify(build_cart_payload(conn, sid))
+
+
+@app.route("/api/cart/promo", methods=["POST"])
+def apply_promo():
+    sid = get_sid()
+    data = request.get_json(silent=True) or {}
+    code = str(data.get("code", "")).strip().upper()
+    with get_conn() as conn:
+        if not code:
+            session.pop("nova_promo", None)
+            payload = build_cart_payload(conn, sid)
+            payload.update({"ok": True, "promo_msg": "Promo code cleared."})
+            return jsonify(payload)
+
+        promo = conn.execute(
+            "SELECT * FROM promos WHERE code = ? AND active = 1", (code,)
+        ).fetchone()
+        cart = build_cart_payload(conn, sid)
+        if not promo:
+            return jsonify({"ok": False, "promo_msg": "Invalid code. Try NOVA10 or FIRST200."}), 400
+        if cart["subtotal"] < promo["min_subtotal"]:
+            return jsonify({
+                "ok": False,
+                "promo_msg": f"{code} needs a minimum bag value of Rs. {promo['min_subtotal']:,}.",
+            }), 400
+        session["nova_promo"] = code
+        payload = build_cart_payload(conn, sid)
+        payload.update({"ok": True, "promo_msg": payload["promo_note"]})
+        return jsonify(payload)
+
+
+@app.route("/api/wishlist", methods=["GET"])
+def get_wishlist():
+    sid = get_sid()
+    with get_conn() as conn:
+        rows = conn.execute("""
+            SELECT p.* FROM wishlist w
+            JOIN products p ON p.id = w.product_id
+            WHERE w.session_id = ?
+            ORDER BY p.created_order ASC
+        """, (sid,)).fetchall()
+    items = [row_to_product(r) for r in rows]
+    return jsonify({"ids": [i["id"] for i in items], "items": items})
+
+
+@app.route("/api/wishlist/toggle", methods=["POST"])
+def toggle_wishlist():
+    sid = get_sid()
+    data = request.get_json(silent=True) or {}
+    product_id = str(data.get("product_id", "")).strip()
+    with get_conn() as conn:
+        prod = conn.execute("SELECT id, name FROM products WHERE id = ?", (product_id,)).fetchone()
+        if not prod:
+            return jsonify({"ok": False, "message": "Product not found."}), 404
+        exists = conn.execute(
+            "SELECT 1 FROM wishlist WHERE session_id = ? AND product_id = ?", (sid, product_id)
+        ).fetchone()
+        if exists:
+            conn.execute("DELETE FROM wishlist WHERE session_id = ? AND product_id = ?", (sid, product_id))
+            saved = False
+        else:
+            conn.execute("INSERT INTO wishlist (session_id, product_id) VALUES (?, ?)", (sid, product_id))
+            saved = True
+        conn.commit()
+        rows = conn.execute("""
+            SELECT p.* FROM wishlist w
+            JOIN products p ON p.id = w.product_id
+            WHERE w.session_id = ?
+            ORDER BY p.created_order ASC
+        """, (sid,)).fetchall()
+    items = [row_to_product(r) for r in rows]
+    return jsonify({"ok": True, "saved": saved, "ids": [i["id"] for i in items], "items": items})
+
+
+@app.route("/api/checkout", methods=["POST"])
+def checkout():
+    sid = get_sid()
+    data = request.get_json(silent=True) or {}
+    name = str(data.get("name", "")).strip()
+    phone = str(data.get("phone", "")).strip()
+    pin = str(data.get("pincode", "")).strip()
+    address = str(data.get("address", "")).strip()
+    city = str(data.get("city", "")).strip()
+    state = str(data.get("state", "")).strip()
+    payment_method = str(data.get("payment_method", "COD")).strip()
+
+    if len(name) < 2:
+        return jsonify({"ok": False, "message": "Enter a valid full name."}), 400
+    if not re.fullmatch(r"[6-9]\d{9}", phone):
+        return jsonify({"ok": False, "message": "Enter a valid 10-digit Indian mobile number."}), 400
+    if not re.fullmatch(r"\d{6}", pin):
+        return jsonify({"ok": False, "message": "Enter a valid 6-digit Indian pincode."}), 400
+    if len(address) < 6 or len(city) < 2 or len(state) < 2:
+        return jsonify({"ok": False, "message": "Please complete your full delivery address."}), 400
+
+    with get_conn() as conn:
+        cart = build_cart_payload(conn, sid)
+        if not cart["items"]:
+            return jsonify({"ok": False, "message": "Your shopping bag is empty."}), 400
+
+        if payment_method in ONLINE_METHODS:
+            label_map = {
+                "UPI": "UPI",
+                "Card": "Credit / Debit Card",
+                "NetBanking": "Net Banking",
+                "Wallet": "Wallets",
+            }
+            label = label_map.get(payment_method, payment_method)
+            return jsonify({
+                "ok": False,
+                "code": "PAYMENT_SERVER_DOWN",
+                "payment_method": payment_method,
+                "message": (
+                    f"{label} payment servers are currently down (HTTP 503: Gateway Unavailable). "
+                    "No amount was deducted and your bag is still saved. "
+                    "Please switch to Cash on Delivery (COD) to complete your order."
+                ),
+            }), 503
+
+        if payment_method != "COD":
+            return jsonify({"ok": False, "message": "Unsupported payment method selected."}), 400
+
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+        order_id = f"NV-{datetime.now().strftime('%m%d')}-{secrets.token_hex(2).upper()}"
+
+        conn.execute("""
+            INSERT INTO orders
+            (order_id, session_id, customer_name, phone, pincode, address, city, state,
+             payment_method, payment_status, promo_code, subtotal, discount, shipping, total, status, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            order_id, sid, name, phone, pin, address, city, state,
+            "COD", "Pay on Delivery", cart["promo_code"],
+            cart["subtotal"], cart["discount"], cart["shipping"], cart["total"],
+            "Confirmed", now_str,
+        ))
+
+        for item in cart["items"]:
+            conn.execute("""
+                INSERT INTO order_items
+                (order_id, product_id, product_name, size, color, unit_price, qty)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (order_id, item["product_id"], item["name"], item["size"], item["color"], item["price"], item["qty"]))
+            conn.execute(
+                "UPDATE products SET stock = MAX(0, stock - ?) WHERE id = ?",
+                (item["qty"], item["product_id"]),
+            )
+
+        conn.execute("DELETE FROM cart_items WHERE session_id = ?", (sid,))
+        conn.commit()
+        session.pop("nova_promo", None)
+
+        order = {
+            "order_id": order_id,
+            "created_at": now_str,
+            "customer_name": name,
+            "phone": phone,
+            "pincode": pin,
+            "address": address,
+            "city": city,
+            "state": state,
+            "payment_method": "COD",
+            "payment_status": "Pay on Delivery",
+            "status": "Confirmed",
+            "subtotal": cart["subtotal"],
+            "discount": cart["discount"],
+            "shipping": cart["shipping"],
+            "total": cart["total"],
+            "promo_code": cart["promo_code"],
+            "items": cart["items"],
+        }
+        return jsonify({"ok": True, "order": order}), 201
+
+
+@app.route("/api/orders", methods=["GET"])
+def list_orders():
+    sid = get_sid()
+    with get_conn() as conn:
+        orders = conn.execute(
+            "SELECT * FROM orders WHERE session_id = ? ORDER BY created_at DESC, rowid DESC",
+            (sid,),
+        ).fetchall()
+        result = []
+        for o in orders:
+            items = conn.execute(
+                "SELECT product_id, product_name, size, color, unit_price, qty FROM order_items WHERE order_id = ?",
+                (o["order_id"],),
+            ).fetchall()
+            d = dict(o)
+            d["items"] = [dict(it) for it in items]
+            result.append(d)
+    return jsonify({"orders": result})
+
+
+if __name__ == "__main__":
+    init_db()
+    port = int(os.environ.get("PORT", 5050))
+    app.run(host="127.0.0.1", port=port, debug=False)
