@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NOVA — Contemporary Apparel</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css') }}" />
+</head>
+<body>
+  <div class="ticker">
+    Free shipping above ₹1,999 · Codes: <strong>NOVA10</strong> (10% off) · <strong>FIRST200</strong> (₹200 off ₹1,499+) · <span id="tickerStatus">Checking payment status...</span>
+  </div>
+
+  <header class="header">
+    <div class="container nav-wrap">
+      <a href="#top" class="brand">NOVA<span>.</span></a>
+      <div class="search-box">
+        <input id="searchInput" type="search" placeholder="Search hoodies, linen shirts, chinos, totes..." aria-label="Search products" />
+      </div>
+      <nav class="nav-actions">
+        <button id="ordersOpenBtn" class="icon-btn" type="button">Orders <span id="orderBadge" class="badge">0</span></button>
+        <button id="wishOpenBtn" class="icon-btn" type="button">Saved <span id="wishBadge" class="badge">0</span></button>
+        <button id="cartOpenBtn" class="icon-btn primary-btn" type="button">Bag <span id="cartBadge" class="badge dark">0</span></button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="container hero-grid">
+        <div>
+          <p class="eyebrow">SS25 Collection · Full-Stack Storefront</p>
+          <h1>Clean silhouettes built for daily wear.</h1>
+          <p class="hero-copy">Heavyweight cottons, breathable linens, and utility essentials backed by a Flask + SQLite store engine. Cash on Delivery is live across India.</p>
+          <div class="hero-cta-row">
+            <a href="#sections" class="cta-btn">Browse Sections</a>
+            <a href="#catalog" class="ghost-btn link-btn">Shop All 16 Items</a>
+          </div>
+        </div>
+        <div class="hero-card" id="heroShowcase"></div>
+      </div>
+    </section>
+
+    <section id="sections" class="container section-tiles-wrap">
+      <div class="section-head">
+        <h2>Shop by Section</h2>
+        <span class="muted">Live inventory loaded from SQLite</span>
+      </div>
+      <div id="sectionTiles" class="section-tiles"></div>
+    </section>
+
+    <section id="catalog" class="container catalog-section">
+      <div class="toolbar">
+        <div id="categoryPills" class="pills" role="tablist" aria-label="Sections"></div>
+        <div class="toolbar-right">
+          <label class="price-filter" for="maxPriceRange">
+            <span>Max Price: <strong id="maxPriceLabel">₹3,000</strong></span>
+            <input id="maxPriceRange" type="range" min="500" max="3000" step="100" value="3000" />
+          </label>
+          <select id="sortSelect" aria-label="Sort products">
+            <option value="featured">Sort: Featured (By Section)</option>
+            <option value="price_asc">Price: Low to High</option>
+            <option value="price_desc">Price: High to Low</option>
+            <option value="discount">Biggest Discount</option>
+            <option value="rating">Top Rated</option>
+            <option value="newest">Newest Drops</option>
+          </select>
+        </div>
+      </div>
+      <div class="result-bar">
+        <span id="resultCount" class="muted">Loading catalog...</span>
+        <button id="resetFiltersBtn" type="button" class="link-reset hidden">Reset filters</button>
+      </div>
+      <div id="catalogMount"></div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-wrap">
+      <div><strong>NOVA.</strong> Full-stack apparel storefront · Flask + SQLite · Semester 4 project by Mayur Bipin Mishra</div>
+      <div class="muted">COD live · Online payment gateways currently under simulated maintenance (HTTP 503)</div>
+    </div>
+  </footer>
+
+  <div id="overlay" class="overlay hidden"></div>
+
+  <aside id="cartDrawer" class="drawer hidden" aria-label="Shopping Bag">
+    <div class="drawer-head">
+      <h2>Your Bag</h2>
+      <button class="close-btn" type="button" data-close="all">&times;</button>
+    </div>
+    <div id="shipBarWrap" class="ship-bar-wrap"></div>
+    <div id="cartItems" class="drawer-body"></div>
+    <div class="drawer-foot">
+      <div class="promo-row">
+        <input id="promoInput" type="text" placeholder="Code: NOVA10 or FIRST200" />
+        <button id="promoBtn" class="ghost-btn" type="button">Apply</button>
+      </div>
+      <div id="promoMsg" class="promo-msg"></div>
+      <div class="totals">
+        <div><span>Subtotal</span><strong id="cartSubtotal">₹0</strong></div>
+        <div id="cartDiscountRow" class="hidden"><span>Promo Discount</span><strong id="cartDiscount" class="accent-text">-₹0</strong></div>
+        <div><span>Shipping</span><strong id="cartShipping">₹0</strong></div>
+        <div class="grand"><span>Total</span><strong id="cartTotal">₹0</strong></div>
+      </div>
+      <button id="checkoutBtn" class="cta-btn full" type="button">Proceed to Checkout</button>
+    </div>
+  </aside>
+
+  <aside id="wishDrawer" class="drawer hidden" aria-label="Saved Items">
+    <div class="drawer-head">
+      <h2>Saved Items</h2>
+      <button class="close-btn" type="button" data-close="all">&times;</button>
+    </div>
+    <div id="wishItems" class="drawer-body"></div>
+  </aside>
+
+  <div id="quickModal" class="modal hidden" role="dialog" aria-modal="true">
+    <button class="close-btn modal-close" type="button" data-close="all">&times;</button>
+    <div id="quickBody"></div>
+  </div>
+
+  <div id="checkoutModal" class="modal hidden" role="dialog" aria-modal="true">
+    <button class="close-btn modal-close" type="button" data-close="all">&times;</button>
+    <div id="checkoutFormWrap">
+      <h2>Checkout</h2>
+      <div id="checkoutSummary" class="co-summary"></div>
+      <form id="checkoutForm" class="co-form">
+        <input id="coName" type="text" placeholder="Full Name" required />
+        <div class="two-col">
+          <input id="coPhone" type="tel" maxlength="10" placeholder="10-digit Mobile (e.g. 9876543210)" required />
+          <input id="coPin" type="text" maxlength="6" placeholder="6-digit Pincode (e.g. 421301)" required />
+        </div>
+        <input id="coAddress" type="text" placeholder="Flat, Building, Street, Locality" required />
+        <div class="two-col">
+          <input id="coCity" type="text" placeholder="City" required />
+          <input id="coState" type="text" placeholder="State" required />
+        </div>
+
+        <fieldset class="pay-fieldset">
+          <legend>Payment Method</legend>
+          <label class="pay-opt">
+            <input type="radio" name="payMethod" value="COD" checked />
+            <div>
+              <strong>Cash on Delivery (COD)</strong>
+              <span class="pay-sub">Pay when your parcel arrives</span>
+            </div>
+            <span class="status-pill ok">Live</span>
+          </label>
+          <label class="pay-opt">
+            <input type="radio" name="payMethod" value="UPI" />
+            <div>
+              <strong>UPI (GPay / PhonePe / Paytm)</strong>
+              <span class="pay-sub">Instant bank transfer</span>
+            </div>
+            <span class="status-pill warn">Server issue</span>
+          </label>
+          <label class="pay-opt">
+            <input type="radio" name="payMethod" value="Card" />
+            <div>
+              <strong>Credit / Debit Card</strong>
+              <span class="pay-sub">Visa, Mastercard, RuPay</span>
+            </div>
+            <span class="status-pill warn">Server issue</span>
+          </label>
+          <label class="pay-opt">
+            <input type="radio" name="payMethod" value="NetBanking" />
+            <div>
+              <strong>Net Banking</strong>
+              <span class="pay-sub">HDFC, ICICI, SBI, Axis &amp; more</span>
+            </div>
+            <span class="status-pill warn">Server issue</span>
+          </label>
+          <label class="pay-opt">
+            <input type="radio" name="payMethod" value="Wallet" />
+            <div>
+              <strong>Wallets</strong>
+              <span class="pay-sub">Amazon Pay, Mobikwik, Freecharge</span>
+            </div>
+            <span class="status-pill warn">Server issue</span>
+          </label>
+        </fieldset>
+
+        <div id="gatewayDownBox" class="gateway-down hidden">
+          <div class="gd-title">HTTP 503 — Payment Server Down</div>
+          <p id="gatewayDownMsg"></p>
+          <button id="switchCodBtn" type="button" class="ghost-btn">Switch to Cash on Delivery (COD)</button>
+        </div>
+
+        <p id="coError" class="err-msg hidden"></p>
+        <button id="placeOrderBtn" class="cta-btn full" type="submit">Place Order</button>
+      </form>
+    </div>
+    <div id="orderReceipt" class="hidden"></div>
+  </div>
+
+  <div id="ordersModal" class="modal hidden" role="dialog" aria-modal="true">
+    <button class="close-btn modal-close" type="button" data-close="all">&times;</button>
+    <h2>Order History</h2>
+    <div id="ordersList" class="orders-list"></div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+
+  <script src="{{ url_for('static', filename='js/svg.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/app.js') }}"></script>
+</body>
+</html>
