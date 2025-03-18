@@ -1,0 +1,21 @@
+function renderGarmentSVG(type, color, label) {
+  const c = color || "#1e1e22";
+  const shapes = {
+    tee: `<path d="M90 58 L135 44 Q160 66 185 44 L230 58 L272 108 L234 134 L214 112 L214 292 L106 292 L106 112 L86 134 L48 108 Z" fill="${c}" stroke="rgba(0,0,0,0.18)" stroke-width="3"/><path d="M135 44 Q160 72 185 44" fill="none" stroke="rgba(255,255,255,0.28)" stroke-width="3"/>`,
+    hoodie: `<path d="M112 72 Q160 12 208 72 L238 86 L278 190 L242 206 L220 144 L220 294 L100 294 L100 144 L78 206 L42 190 L82 86 Z" fill="${c}" stroke="rgba(0,0,0,0.2)" stroke-width="3"/><path d="M126 68 Q160 100 194 68" fill="none" stroke="rgba(255,255,255,0.25)" stroke-width="3"/><path d="M118 228 H202 L212 268 H108 Z" fill="rgba(0,0,0,0.12)"/><line x1="148" y1="86" x2="148" y2="128" stroke="#f6f4f0" stroke-width="3"/><line x1="172" y1="86" x2="172" y2="128" stroke="#f6f4f0" stroke-width="3"/>`,
+    shirt: `<path d="M96 56 L136 42 L160 66 L184 42 L224 56 L274 176 L242 192 L214 132 L214 292 L106 292 L106 132 L78 192 L46 176 Z" fill="${c}" stroke="rgba(0,0,0,0.18)" stroke-width="3"/><line x1="160" y1="68" x2="160" y2="290" stroke="rgba(0,0,0,0.16)" stroke-width="2"/><circle cx="160" cy="110" r="3" fill="#fff"/><circle cx="160" cy="150" r="3" fill="#fff"/><circle cx="160" cy="190" r="3" fill="#fff"/><circle cx="160" cy="230" r="3" fill="#fff"/>`,
+    jacket: `<path d="M94 52 L134 40 L160 58 L186 40 L226 52 L274 186 L240 202 L214 128 L214 282 L106 282 L106 128 L80 202 L46 186 Z" fill="${c}" stroke="rgba(0,0,0,0.22)" stroke-width="3"/><line x1="160" y1="58" x2="160" y2="282" stroke="rgba(255,255,255,0.4)" stroke-width="3"/><rect x="118" y="182" width="28" height="36" rx="4" fill="rgba(0,0,0,0.14)"/><rect x="174" y="182" width="28" height="36" rx="4" fill="rgba(0,0,0,0.14)"/>`,
+    trouser: `<path d="M104 42 H216 L228 298 H172 L160 132 L148 298 H92 Z" fill="${c}" stroke="rgba(0,0,0,0.2)" stroke-width="3"/><rect x="104" y="42" width="112" height="22" fill="rgba(0,0,0,0.14)"/>`,
+    dress: `<path d="M118 46 L160 66 L202 46 L218 112 L248 298 H72 L102 112 Z" fill="${c}" stroke="rgba(0,0,0,0.18)" stroke-width="3"/><rect x="98" y="138" width="124" height="14" rx="4" fill="rgba(255,255,255,0.28)"/><line x1="160" y1="68" x2="160" y2="140" stroke="rgba(0,0,0,0.18)" stroke-width="2"/>`,
+    cap: `<path d="M62 206 C62 126 112 92 162 92 C212 92 246 126 248 206 Z" fill="${c}" stroke="rgba(0,0,0,0.2)" stroke-width="3"/><path d="M52 206 Q160 192 268 206 L252 232 Q160 218 68 232 Z" fill="${c}" opacity="0.88" stroke="rgba(0,0,0,0.24)" stroke-width="2"/><circle cx="160" cy="92" r="7" fill="${c}"/>`,
+    tote: `<path d="M122 126 C122 60 198 60 198 126" fill="none" stroke="${c}" stroke-width="14" stroke-linecap="round"/><path d="M78 124 H242 L254 294 H66 Z" fill="${c}" stroke="rgba(0,0,0,0.18)" stroke-width="3"/><rect x="118" y="186" width="84" height="32" rx="4" fill="rgba(255,255,255,0.16)"/>`,
+    beanie: `<path d="M74 218 C74 108 112 72 160 72 C208 72 246 108 246 218 Z" fill="${c}" stroke="rgba(0,0,0,0.2)" stroke-width="3"/><rect x="68" y="196" width="184" height="44" rx="14" fill="${c}" stroke="rgba(0,0,0,0.24)" stroke-width="3"/><line x1="120" y1="86" x2="112" y2="196" stroke="rgba(255,255,255,0.18)" stroke-width="2"/><line x1="160" y1="74" x2="160" y2="196" stroke="rgba(255,255,255,0.18)" stroke-width="2"/><line x1="200" y1="86" x2="208" y2="196" stroke="rgba(255,255,255,0.18)" stroke-width="2"/>`,
+    belt: `<circle cx="160" cy="170" r="88" fill="none" stroke="${c}" stroke-width="24"/><rect x="140" y="72" width="40" height="28" rx="6" fill="#2d2f34" stroke="rgba(255,255,255,0.4)" stroke-width="3"/><rect x="155" y="78" width="10" height="16" rx="2" fill="rgba(255,255,255,0.6)"/>`
+  };
+  const safe = String(label || "NOVA").slice(0, 18).replace(/[<>&"]/g, "");
+  return `<svg viewBox="0 0 320 340" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${safe}">
+    <ellipse cx="160" cy="316" rx="92" ry="11" fill="rgba(0,0,0,0.09)"/>
+    ${shapes[type] || shapes.tee}
+    ${type === "tote" ? `<text x="160" y="207" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="14" font-weight="800" letter-spacing="3" fill="rgba(255,255,255,0.75)">NOVA</text>` : ""}
+  </svg>`;
+}
