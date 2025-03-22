@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sign In — NOVA</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css') }}" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/auth.css') }}" />
+</head>
+<body class="auth-page">
+  <main class="auth-card">
+    <div class="auth-top">
+      <a href="{{ url_for('index') }}" class="brand">NOVA<span>.</span></a>
+      <a href="{{ url_for('index') }}" class="auth-back">← Back to Store</a>
+    </div>
+    <h1>Welcome back</h1>
+    <p class="auth-sub">Sign in to sync your bag, wishlist, and order history across visits.</p>
+
+    {% if notice %}
+      <div class="auth-alert ok">{{ notice }}</div>
+    {% endif %}
+    {% if error %}
+      <div class="auth-alert err">{{ error }}</div>
+    {% endif %}
+
+    <form method="post" action="{{ url_for('login') }}" class="auth-form">
+      <input type="hidden" name="next" value="{{ next_url }}" />
+      <label class="auth-field">
+        Email address
+        <input type="email" name="email" value="{{ email }}" placeholder="you@example.com" required autofocus />
+      </label>
+      <label class="auth-field">
+        Password
+        <input type="password" name="password" placeholder="Enter your password" required />
+      </label>
+      <button type="submit" class="cta-btn full">Sign In</button>
+    </form>
+
+    <div class="demo-box">
+      <div><strong>Demo showcase account:</strong></div>
+      <div>Email: <strong>demo@novastore.in</strong> · Password: <strong>NovaDemo123</strong></div>
+    </div>
+
+    <p class="auth-foot">New to NOVA? <a href="{{ url_for('register') }}">Create an account</a></p>
+  </main>
+</body>
+</html>

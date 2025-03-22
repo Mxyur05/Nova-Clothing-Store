@@ -2,9 +2,11 @@ import json
 import os
 import re
 import secrets
+import sqlite3
 import uuid
 from datetime import datetime, timedelta
-from flask import Flask, jsonify, render_template, request, session
+from flask import Flask, jsonify, redirect, render_template, request, session, url_for
+from werkzeug.security import check_password_hash, generate_password_hash
 from db import INSTANCE_DIR, get_conn, init_db
 
 app = Flask(__name__)
@@ -43,11 +45,74 @@ SHIPPING_FEE = 99
 ONLINE_METHODS = {"UPI", "Card", "NetBanking", "Wallet"}
 
 
-def get_sid():
+def get_current_user():
+    uid = session.get("user_id")
+    if not uid:
+        return None
+    name = session.get("user_name", "Shopper")
+    return {
+        "id": uid,
+        "name": name,
+        "first_name": name.split()[0],
+        "email": session.get("user_email", ""),
+        "phone": session.get("user_phone", ""),
+    }
+
+
+def get_owner_key():
+    uid = session.get("user_id")
+    if uid:
+        return f"user:{uid}"
     if "nova_sid" not in session:
         session["nova_sid"] = str(uuid.uuid4())
         session.permanent = True
     return session["nova_sid"]
+
+
+def safe_next_url(target):
+    if target and target.startswith("/") and not target.startswith("//"):
+        return target
+    return url_for("index")
+
+
+def merge_guest_into_user(conn, guest_sid, user_id):
+    if not guest_sid or guest_sid.startswith("user:"):
+        return
+    user_key = f"user:{user_id}"
+
+    guest_cart = conn.execute(
+        "SELECT product_id, size, color, qty FROM cart_items WHERE session_id = ?",
+        (guest_sid,),
+    ).fetchall()
+    for row in guest_cart:
+        prod = conn.execute("SELECT stock FROM products WHERE id = ?", (row["product_id"],)).fetchone()
+        if not prod:
+            continue
+        existing = conn.execute(
+            "SELECT id, qty FROM cart_items WHERE session_id = ? AND product_id = ? AND size = ? AND color = ?",
+            (user_key, row["product_id"], row["size"], row["color"]),
+        ).fetchone()
+        if existing:
+            conn.execute(
+                "UPDATE cart_items SET qty = ? WHERE id = ?",
+                (min(prod["stock"], existing["qty"] + row["qty"]), existing["id"]),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO cart_items (session_id, product_id, size, color, qty) VALUES (?, ?, ?, ?, ?)",
+                (user_key, row["product_id"], row["size"], row["color"], min(prod["stock"], row["qty"])),
+            )
+    conn.execute("DELETE FROM cart_items WHERE session_id = ?", (guest_sid,))
+
+    guest_wish = conn.execute(
+        "SELECT product_id FROM wishlist WHERE session_id = ?", (guest_sid,)
+    ).fetchall()
+    for row in guest_wish:
+        conn.execute(
+            "INSERT OR IGNORE INTO wishlist (session_id, product_id) VALUES (?, ?)",
+            (user_key, row["product_id"]),
+        )
+    conn.execute("DELETE FROM wishlist WHERE session_id = ?", (guest_sid,))
 
 
 def row_to_product(row):
@@ -70,7 +135,7 @@ def row_to_product(row):
     }
 
 
-def build_cart_payload(conn, sid):
+def build_cart_payload(conn, owner_key):
     rows = conn.execute("""
         SELECT c.id, c.product_id, c.size, c.color, c.qty,
                p.name, p.section, p.garment_type, p.price, p.mrp, p.stock
@@ -78,7 +143,7 @@ def build_cart_payload(conn, sid):
         JOIN products p ON p.id = c.product_id
         WHERE c.session_id = ?
         ORDER BY c.id DESC
-    """, (sid,)).fetchall()
+    """, (owner_key,)).fetchall()
 
     items = []
     subtotal = 0
@@ -135,10 +200,112 @@ def build_cart_payload(conn, sid):
     }
 
 
+@app.route("/favicon.ico")
+def favicon():
+    return ("", 204)
+
+
 @app.route("/")
 def index():
-    get_sid()
-    return render_template("index.html")
+    get_owner_key()
+    return render_template("index.html", user=get_current_user())
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if get_current_user():
+        return redirect(url_for("index"))
+
+    error = ""
+    email_val = ""
+    next_url = request.args.get("next", "") or request.form.get("next", "")
+    notice = "You have been logged out." if request.args.get("logged_out") == "1" else ""
+
+    if request.method == "POST":
+        email_val = request.form.get("email", "").strip().lower()
+        password = request.form.get("password", "")
+        with get_conn() as conn:
+            user = conn.execute(
+                "SELECT id, full_name, email, phone, password_hash FROM users WHERE email = ?",
+                (email_val,),
+            ).fetchone()
+            if not user or not check_password_hash(user["password_hash"], password):
+                error = "Invalid email or password."
+            else:
+                guest_sid = session.get("nova_sid")
+                merge_guest_into_user(conn, guest_sid, user["id"])
+                conn.commit()
+                session["user_id"] = user["id"]
+                session["user_name"] = user["full_name"]
+                session["user_email"] = user["email"]
+                session["user_phone"] = user["phone"] or ""
+                session.permanent = True
+                return redirect(safe_next_url(next_url))
+
+    return render_template("login.html", error=error, notice=notice, email=email_val, next_url=next_url)
+
+
+@app.route("/register", methods=["GET", "POST"])
+def register():
+    if get_current_user():
+        return redirect(url_for("index"))
+
+    error = ""
+    form_data = {"full_name": "", "email": "", "phone": ""}
+
+    if request.method == "POST":
+        full_name = request.form.get("full_name", "").strip()
+        email = request.form.get("email", "").strip().lower()
+        phone = request.form.get("phone", "").strip()
+        password = request.form.get("password", "")
+        confirm = request.form.get("confirm_password", "")
+        form_data = {"full_name": full_name, "email": email, "phone": phone}
+
+        if len(full_name) < 2:
+            error = "Enter your full name."
+        elif not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+            error = "Enter a valid email address."
+        elif phone and not re.fullmatch(r"[6-9]\d{9}", phone):
+            error = "Mobile number must be 10 digits (or leave blank)."
+        elif len(password) < 6:
+            error = "Password must be at least 6 characters."
+        elif password != confirm:
+            error = "Passwords do not match."
+        else:
+            try:
+                with get_conn() as conn:
+                    cur = conn.execute(
+                        "INSERT INTO users (full_name, email, phone, password_hash, created_at) VALUES (?, ?, ?, ?, ?)",
+                        (full_name, email, phone, generate_password_hash(password), datetime.now().strftime("%Y-%m-%d %H:%M")),
+                    )
+                    user_id = cur.lastrowid
+                    guest_sid = session.get("nova_sid")
+                    merge_guest_into_user(conn, guest_sid, user_id)
+                    conn.commit()
+                session["user_id"] = user_id
+                session["user_name"] = full_name
+                session["user_email"] = email
+                session["user_phone"] = phone
+                session.permanent = True
+                return redirect(url_for("index"))
+            except sqlite3.IntegrityError:
+                error = "An account with that email already exists. Try signing in."
+
+    return render_template("register.html", error=error, form=form_data)
+
+
+@app.route("/logout", methods=["POST"])
+def logout():
+    for key in ("user_id", "user_name", "user_email", "user_phone", "nova_promo"):
+        session.pop(key, None)
+    session["nova_sid"] = str(uuid.uuid4())
+    return redirect(url_for("login", logged_out=1))
+
+
+@app.route("/api/me")
+def api_me():
+    user = get_current_user()
+    return jsonify({"authenticated": bool(user), "user": user})
 
 
 @app.route("/api/health")
@@ -146,6 +313,7 @@ def health():
     return jsonify({
         "status": "ok",
         "database": "sqlite",
+        "auth": "session-pbkdf2",
         "cod_service": "operational",
         "online_payment_gateway": "down",
         "gateway_message": "Online payment servers are currently experiencing an outage (HTTP 503). COD remains live.",
@@ -213,14 +381,14 @@ def product_detail(product_id):
 
 @app.route("/api/cart", methods=["GET"])
 def get_cart():
-    sid = get_sid()
+    owner = get_owner_key()
     with get_conn() as conn:
-        return jsonify(build_cart_payload(conn, sid))
+        return jsonify(build_cart_payload(conn, owner))
 
 
 @app.route("/api/cart", methods=["POST"])
 def add_to_cart():
-    sid = get_sid()
+    owner = get_owner_key()
     data = request.get_json(silent=True) or {}
     product_id = str(data.get("product_id", "")).strip()
     qty = max(1, min(10, int(data.get("qty", 1) or 1)))
@@ -238,7 +406,7 @@ def add_to_cart():
 
         existing = conn.execute(
             "SELECT id, qty FROM cart_items WHERE session_id = ? AND product_id = ? AND size = ? AND color = ?",
-            (sid, product_id, size, color),
+            (owner, product_id, size, color),
         ).fetchone()
         if existing:
             new_qty = min(prod["stock"], existing["qty"] + qty)
@@ -246,10 +414,10 @@ def add_to_cart():
         else:
             conn.execute(
                 "INSERT INTO cart_items (session_id, product_id, size, color, qty) VALUES (?, ?, ?, ?, ?)",
-                (sid, product_id, size, color, min(prod["stock"], qty)),
+                (owner, product_id, size, color, min(prod["stock"], qty)),
             )
         conn.commit()
-        payload = build_cart_payload(conn, sid)
+        payload = build_cart_payload(conn, owner)
     payload["ok"] = True
     payload["message"] = f"Added {prod['name']} ({size}) to your bag."
     return jsonify(payload), 201
@@ -257,7 +425,7 @@ def add_to_cart():
 
 @app.route("/api/cart/<int:item_id>", methods=["PATCH"])
 def update_cart_item(item_id):
-    sid = get_sid()
+    owner = get_owner_key()
     data = request.get_json(silent=True) or {}
     delta = data.get("delta")
 
@@ -266,43 +434,43 @@ def update_cart_item(item_id):
             SELECT c.id, c.qty, p.stock FROM cart_items c
             JOIN products p ON p.id = c.product_id
             WHERE c.id = ? AND c.session_id = ?
-        """, (item_id, sid)).fetchone()
+        """, (item_id, owner)).fetchone()
         if not row:
             return jsonify({"ok": False, "message": "Cart item not found."}), 404
         new_qty = row["qty"] + int(delta) if delta is not None else int(data.get("qty", row["qty"]))
         if new_qty <= 0:
-            conn.execute("DELETE FROM cart_items WHERE id = ? AND session_id = ?", (item_id, sid))
+            conn.execute("DELETE FROM cart_items WHERE id = ? AND session_id = ?", (item_id, owner))
         else:
-            conn.execute("UPDATE cart_items SET qty = ? WHERE id = ? AND session_id = ?", (min(row["stock"], new_qty), item_id, sid))
+            conn.execute("UPDATE cart_items SET qty = ? WHERE id = ? AND session_id = ?", (min(row["stock"], new_qty), item_id, owner))
         conn.commit()
-        return jsonify(build_cart_payload(conn, sid))
+        return jsonify(build_cart_payload(conn, owner))
 
 
 @app.route("/api/cart/<int:item_id>", methods=["DELETE"])
 def delete_cart_item(item_id):
-    sid = get_sid()
+    owner = get_owner_key()
     with get_conn() as conn:
-        conn.execute("DELETE FROM cart_items WHERE id = ? AND session_id = ?", (item_id, sid))
+        conn.execute("DELETE FROM cart_items WHERE id = ? AND session_id = ?", (item_id, owner))
         conn.commit()
-        return jsonify(build_cart_payload(conn, sid))
+        return jsonify(build_cart_payload(conn, owner))
 
 
 @app.route("/api/cart/promo", methods=["POST"])
 def apply_promo():
-    sid = get_sid()
+    owner = get_owner_key()
     data = request.get_json(silent=True) or {}
     code = str(data.get("code", "")).strip().upper()
     with get_conn() as conn:
         if not code:
             session.pop("nova_promo", None)
-            payload = build_cart_payload(conn, sid)
+            payload = build_cart_payload(conn, owner)
             payload.update({"ok": True, "promo_msg": "Promo code cleared."})
             return jsonify(payload)
 
         promo = conn.execute(
             "SELECT * FROM promos WHERE code = ? AND active = 1", (code,)
         ).fetchone()
-        cart = build_cart_payload(conn, sid)
+        cart = build_cart_payload(conn, owner)
         if not promo:
             return jsonify({"ok": False, "promo_msg": "Invalid code. Try NOVA10 or FIRST200."}), 400
         if cart["subtotal"] < promo["min_subtotal"]:
@@ -311,28 +479,28 @@ def apply_promo():
                 "promo_msg": f"{code} needs a minimum bag value of Rs. {promo['min_subtotal']:,}.",
             }), 400
         session["nova_promo"] = code
-        payload = build_cart_payload(conn, sid)
+        payload = build_cart_payload(conn, owner)
         payload.update({"ok": True, "promo_msg": payload["promo_note"]})
         return jsonify(payload)
 
 
 @app.route("/api/wishlist", methods=["GET"])
 def get_wishlist():
-    sid = get_sid()
+    owner = get_owner_key()
     with get_conn() as conn:
         rows = conn.execute("""
             SELECT p.* FROM wishlist w
             JOIN products p ON p.id = w.product_id
             WHERE w.session_id = ?
             ORDER BY p.created_order ASC
-        """, (sid,)).fetchall()
+        """, (owner,)).fetchall()
     items = [row_to_product(r) for r in rows]
     return jsonify({"ids": [i["id"] for i in items], "items": items})
 
 
 @app.route("/api/wishlist/toggle", methods=["POST"])
 def toggle_wishlist():
-    sid = get_sid()
+    owner = get_owner_key()
     data = request.get_json(silent=True) or {}
     product_id = str(data.get("product_id", "")).strip()
     with get_conn() as conn:
@@ -340,13 +508,13 @@ def toggle_wishlist():
         if not prod:
             return jsonify({"ok": False, "message": "Product not found."}), 404
         exists = conn.execute(
-            "SELECT 1 FROM wishlist WHERE session_id = ? AND product_id = ?", (sid, product_id)
+            "SELECT 1 FROM wishlist WHERE session_id = ? AND product_id = ?", (owner, product_id)
         ).fetchone()
         if exists:
-            conn.execute("DELETE FROM wishlist WHERE session_id = ? AND product_id = ?", (sid, product_id))
+            conn.execute("DELETE FROM wishlist WHERE session_id = ? AND product_id = ?", (owner, product_id))
             saved = False
         else:
-            conn.execute("INSERT INTO wishlist (session_id, product_id) VALUES (?, ?)", (sid, product_id))
+            conn.execute("INSERT INTO wishlist (session_id, product_id) VALUES (?, ?)", (owner, product_id))
             saved = True
         conn.commit()
         rows = conn.execute("""
@@ -354,14 +522,15 @@ def toggle_wishlist():
             JOIN products p ON p.id = w.product_id
             WHERE w.session_id = ?
             ORDER BY p.created_order ASC
-        """, (sid,)).fetchall()
+        """, (owner,)).fetchall()
     items = [row_to_product(r) for r in rows]
     return jsonify({"ok": True, "saved": saved, "ids": [i["id"] for i in items], "items": items})
 
 
 @app.route("/api/checkout", methods=["POST"])
 def checkout():
-    sid = get_sid()
+    owner = get_owner_key()
+    uid = session.get("user_id")
     data = request.get_json(silent=True) or {}
     name = str(data.get("name", "")).strip()
     phone = str(data.get("phone", "")).strip()
@@ -381,7 +550,7 @@ def checkout():
         return jsonify({"ok": False, "message": "Please complete your full delivery address."}), 400
 
     with get_conn() as conn:
-        cart = build_cart_payload(conn, sid)
+        cart = build_cart_payload(conn, owner)
         if not cart["items"]:
             return jsonify({"ok": False, "message": "Your shopping bag is empty."}), 400
 
@@ -412,11 +581,11 @@ def checkout():
 
         conn.execute("""
             INSERT INTO orders
-            (order_id, session_id, customer_name, phone, pincode, address, city, state,
+            (order_id, session_id, user_id, customer_name, phone, pincode, address, city, state,
              payment_method, payment_status, promo_code, subtotal, discount, shipping, total, status, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
-            order_id, sid, name, phone, pin, address, city, state,
+            order_id, owner, uid, name, phone, pin, address, city, state,
             "COD", "Pay on Delivery", cart["promo_code"],
             cart["subtotal"], cart["discount"], cart["shipping"], cart["total"],
             "Confirmed", now_str,
@@ -433,7 +602,7 @@ def checkout():
                 (item["qty"], item["product_id"]),
             )
 
-        conn.execute("DELETE FROM cart_items WHERE session_id = ?", (sid,))
+        conn.execute("DELETE FROM cart_items WHERE session_id = ?", (owner,))
         conn.commit()
         session.pop("nova_promo", None)
 
@@ -461,12 +630,19 @@ def checkout():
 
 @app.route("/api/orders", methods=["GET"])
 def list_orders():
-    sid = get_sid()
+    owner = get_owner_key()
+    uid = session.get("user_id")
     with get_conn() as conn:
-        orders = conn.execute(
-            "SELECT * FROM orders WHERE session_id = ? ORDER BY created_at DESC, rowid DESC",
-            (sid,),
-        ).fetchall()
+        if uid:
+            orders = conn.execute(
+                "SELECT * FROM orders WHERE user_id = ? OR session_id = ? ORDER BY created_at DESC, rowid DESC",
+                (uid, owner),
+            ).fetchall()
+        else:
+            orders = conn.execute(
+                "SELECT * FROM orders WHERE session_id = ? AND user_id IS NULL ORDER BY created_at DESC, rowid DESC",
+                (owner,),
+            ).fetchall()
         result = []
         for o in orders:
             items = conn.execute(
