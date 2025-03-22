@@ -30,6 +30,10 @@ def load_secret_key():
 app.secret_key = load_secret_key()
 app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=14)
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+
+# Ensure DB schema and seed rows exist for both `python app.py` and WSGI hosts
+init_db()
 
 SECTIONS = ("Men", "Women", "Unisex", "Accessories")
 SORT_MAP = {
@@ -42,7 +46,29 @@ SORT_MAP = {
 }
 FREE_SHIP_THRESHOLD = 1999
 SHIPPING_FEE = 99
+MAX_CART_ITEMS = 4
 ONLINE_METHODS = {"UPI", "Card", "NetBanking", "Wallet"}
+
+
+class OutOfStockError(Exception):
+    def __init__(self, product_name):
+        super().__init__(product_name)
+        self.product_name = product_name
+
+
+@app.after_request
+def add_security_headers(response):
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    return response
+
+
+def safe_int(value, default=None):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
 
 
 def get_current_user():
@@ -75,34 +101,63 @@ def safe_next_url(target):
     return url_for("index")
 
 
+def get_cart_total_qty(conn, owner_key):
+    row = conn.execute(
+        "SELECT COALESCE(SUM(qty), 0) AS total_qty FROM cart_items WHERE session_id = ?",
+        (owner_key,),
+    ).fetchone()
+    return int(row["total_qty"])
+
+
 def merge_guest_into_user(conn, guest_sid, user_id):
     if not guest_sid or guest_sid.startswith("user:"):
         return
     user_key = f"user:{user_id}"
 
+    user_qty = get_cart_total_qty(conn, user_key)
+    remaining_slots = max(0, MAX_CART_ITEMS - user_qty)
+    dropped = 0
+
     guest_cart = conn.execute(
-        "SELECT product_id, size, color, qty FROM cart_items WHERE session_id = ?",
+        "SELECT product_id, size, color, qty FROM cart_items WHERE session_id = ? ORDER BY id ASC",
         (guest_sid,),
     ).fetchall()
     for row in guest_cart:
         prod = conn.execute("SELECT stock FROM products WHERE id = ?", (row["product_id"],)).fetchone()
-        if not prod:
+        if not prod or prod["stock"] <= 0:
+            dropped += row["qty"]
             continue
+        if remaining_slots <= 0:
+            dropped += row["qty"]
+            continue
+
         existing = conn.execute(
             "SELECT id, qty FROM cart_items WHERE session_id = ? AND product_id = ? AND size = ? AND color = ?",
             (user_key, row["product_id"], row["size"], row["color"]),
         ).fetchone()
+        can_take = min(row["qty"], remaining_slots)
         if existing:
-            conn.execute(
-                "UPDATE cart_items SET qty = ? WHERE id = ?",
-                (min(prod["stock"], existing["qty"] + row["qty"]), existing["id"]),
-            )
+            room_stock = max(0, prod["stock"] - existing["qty"])
+            take = min(can_take, room_stock)
+            if take > 0:
+                conn.execute("UPDATE cart_items SET qty = ? WHERE id = ?", (existing["qty"] + take, existing["id"]))
+                remaining_slots -= take
+            dropped += max(0, row["qty"] - take)
         else:
-            conn.execute(
-                "INSERT INTO cart_items (session_id, product_id, size, color, qty) VALUES (?, ?, ?, ?, ?)",
-                (user_key, row["product_id"], row["size"], row["color"], min(prod["stock"], row["qty"])),
-            )
+            take = min(can_take, prod["stock"])
+            if take > 0:
+                conn.execute(
+                    "INSERT INTO cart_items (session_id, product_id, size, color, qty) VALUES (?, ?, ?, ?, ?)",
+                    (user_key, row["product_id"], row["size"], row["color"], take),
+                )
+                remaining_slots -= take
+            dropped += max(0, row["qty"] - take)
     conn.execute("DELETE FROM cart_items WHERE session_id = ?", (guest_sid,))
+
+    if dropped > 0:
+        session["nova_notice"] = (
+            f"Limit is {MAX_CART_ITEMS} items per user bag — {dropped} extra item(s) could not be merged."
+        )
 
     guest_wish = conn.execute(
         "SELECT product_id FROM wishlist WHERE session_id = ?", (guest_sid,)
@@ -135,7 +190,7 @@ def row_to_product(row):
     }
 
 
-def build_cart_payload(conn, owner_key):
+def build_cart_payload(conn, owner_key, consume_notice=False):
     rows = conn.execute("""
         SELECT c.id, c.product_id, c.size, c.color, c.qty,
                p.name, p.section, p.garment_type, p.price, p.mrp, p.stock
@@ -167,6 +222,9 @@ def build_cart_payload(conn, owner_key):
             "stock": r["stock"],
         })
 
+    if subtotal == 0 and session.get("nova_promo"):
+        session.pop("nova_promo", None)
+
     promo_code = session.get("nova_promo", "")
     discount = 0
     promo_note = ""
@@ -182,14 +240,20 @@ def build_cart_payload(conn, owner_key):
             else:
                 discount = min(subtotal, promo["value"])
                 promo_note = f"{promo['code']} applied (Rs. {promo['value']} off)."
-        else:
-            promo_note = f"Add Rs. {promo['min_subtotal'] - subtotal} more to keep {promo_code}." if promo else ""
+        elif promo:
+            promo_note = f"Add Rs. {promo['min_subtotal'] - subtotal:,} more to activate {promo_code}."
             promo_code = ""
+        else:
+            session.pop("nova_promo", None)
+            promo_code = ""
+
     net = max(0, subtotal - discount)
     shipping = 0 if (net == 0 or net >= FREE_SHIP_THRESHOLD) else SHIPPING_FEE
+    notice = session.pop("nova_notice", "") if consume_notice else ""
     return {
         "items": items,
         "count": count,
+        "max_items": MAX_CART_ITEMS,
         "subtotal": subtotal,
         "promo_code": promo_code,
         "promo_note": promo_note,
@@ -197,6 +261,7 @@ def build_cart_payload(conn, owner_key):
         "shipping": shipping,
         "free_ship_threshold": FREE_SHIP_THRESHOLD,
         "total": net + shipping,
+        "notice": notice,
     }
 
 
@@ -208,7 +273,7 @@ def favicon():
 @app.route("/")
 def index():
     get_owner_key()
-    return render_template("index.html", user=get_current_user())
+    return render_template("index.html", user=get_current_user(), max_items=MAX_CART_ITEMS)
 
 
 @app.route("/login", methods=["GET", "POST"])
@@ -251,6 +316,7 @@ def register():
         return redirect(url_for("index"))
 
     error = ""
+    next_url = request.args.get("next", "") or request.form.get("next", "")
     form_data = {"full_name": "", "email": "", "phone": ""}
 
     if request.method == "POST":
@@ -287,16 +353,16 @@ def register():
                 session["user_email"] = email
                 session["user_phone"] = phone
                 session.permanent = True
-                return redirect(url_for("index"))
+                return redirect(safe_next_url(next_url))
             except sqlite3.IntegrityError:
                 error = "An account with that email already exists. Try signing in."
 
-    return render_template("register.html", error=error, form=form_data)
+    return render_template("register.html", error=error, form=form_data, next_url=next_url)
 
 
 @app.route("/logout", methods=["POST"])
 def logout():
-    for key in ("user_id", "user_name", "user_email", "user_phone", "nova_promo"):
+    for key in ("user_id", "user_name", "user_email", "user_phone", "nova_promo", "nova_notice"):
         session.pop(key, None)
     session["nova_sid"] = str(uuid.uuid4())
     return redirect(url_for("login", logged_out=1))
@@ -305,7 +371,7 @@ def logout():
 @app.route("/api/me")
 def api_me():
     user = get_current_user()
-    return jsonify({"authenticated": bool(user), "user": user})
+    return jsonify({"authenticated": bool(user), "user": user, "max_items": MAX_CART_ITEMS})
 
 
 @app.route("/api/health")
@@ -313,7 +379,8 @@ def health():
     return jsonify({
         "status": "ok",
         "database": "sqlite",
-        "auth": "session-pbkdf2",
+        "auth": "session-hashed",
+        "max_cart_items": MAX_CART_ITEMS,
         "cod_service": "operational",
         "online_payment_gateway": "down",
         "gateway_message": "Online payment servers are currently experiencing an outage (HTTP 503). COD remains live.",
@@ -383,7 +450,7 @@ def product_detail(product_id):
 def get_cart():
     owner = get_owner_key()
     with get_conn() as conn:
-        return jsonify(build_cart_payload(conn, owner))
+        return jsonify(build_cart_payload(conn, owner, consume_notice=True))
 
 
 @app.route("/api/cart", methods=["POST"])
@@ -391,7 +458,9 @@ def add_to_cart():
     owner = get_owner_key()
     data = request.get_json(silent=True) or {}
     product_id = str(data.get("product_id", "")).strip()
-    qty = max(1, min(10, int(data.get("qty", 1) or 1)))
+    qty = safe_int(data.get("qty", 1), default=None)
+    if qty is None or qty < 1 or qty > MAX_CART_ITEMS:
+        return jsonify({"ok": False, "message": f"Quantity must be between 1 and {MAX_CART_ITEMS}."}), 400
 
     with get_conn() as conn:
         prod = conn.execute("SELECT * FROM products WHERE id = ?", (product_id,)).fetchone()
@@ -399,6 +468,17 @@ def add_to_cart():
             return jsonify({"ok": False, "message": "Product not found."}), 404
         if prod["stock"] <= 0:
             return jsonify({"ok": False, "message": "This item is currently out of stock."}), 409
+
+        current_total = get_cart_total_qty(conn, owner)
+        if current_total + qty > MAX_CART_ITEMS:
+            payload = build_cart_payload(conn, owner)
+            payload.update({
+                "ok": False,
+                "code": "CART_LIMIT_REACHED",
+                "message": f"Limit reached: maximum {MAX_CART_ITEMS} items allowed per user bag.",
+            })
+            return jsonify(payload), 400
+
         colors = json.loads(prod["colors_json"])
         sizes = json.loads(prod["sizes_json"])
         color = data.get("color") if data.get("color") in colors else colors[0]
@@ -409,17 +489,20 @@ def add_to_cart():
             (owner, product_id, size, color),
         ).fetchone()
         if existing:
-            new_qty = min(prod["stock"], existing["qty"] + qty)
-            conn.execute("UPDATE cart_items SET qty = ? WHERE id = ?", (new_qty, existing["id"]))
+            if existing["qty"] + qty > prod["stock"]:
+                return jsonify({"ok": False, "message": f"Only {prod['stock']} unit(s) left in stock."}), 409
+            conn.execute("UPDATE cart_items SET qty = ? WHERE id = ?", (existing["qty"] + qty, existing["id"]))
         else:
+            if qty > prod["stock"]:
+                return jsonify({"ok": False, "message": f"Only {prod['stock']} unit(s) left in stock."}), 409
             conn.execute(
                 "INSERT INTO cart_items (session_id, product_id, size, color, qty) VALUES (?, ?, ?, ?, ?)",
-                (owner, product_id, size, color, min(prod["stock"], qty)),
+                (owner, product_id, size, color, qty),
             )
         conn.commit()
         payload = build_cart_payload(conn, owner)
     payload["ok"] = True
-    payload["message"] = f"Added {prod['name']} ({size}) to your bag."
+    payload["message"] = f"Added {prod['name']} ({size}) to your bag ({payload['count']}/{MAX_CART_ITEMS})."
     return jsonify(payload), 201
 
 
@@ -427,23 +510,54 @@ def add_to_cart():
 def update_cart_item(item_id):
     owner = get_owner_key()
     data = request.get_json(silent=True) or {}
-    delta = data.get("delta")
 
     with get_conn() as conn:
         row = conn.execute("""
-            SELECT c.id, c.qty, p.stock FROM cart_items c
+            SELECT c.id, c.qty, p.stock, p.name FROM cart_items c
             JOIN products p ON p.id = c.product_id
             WHERE c.id = ? AND c.session_id = ?
         """, (item_id, owner)).fetchone()
         if not row:
             return jsonify({"ok": False, "message": "Cart item not found."}), 404
-        new_qty = row["qty"] + int(delta) if delta is not None else int(data.get("qty", row["qty"]))
+
+        if "delta" in data:
+            delta = safe_int(data.get("delta"), default=None)
+            if delta is None:
+                return jsonify({"ok": False, "message": "Invalid quantity change."}), 400
+            new_qty = row["qty"] + delta
+        else:
+            new_qty = safe_int(data.get("qty"), default=None)
+            if new_qty is None:
+                return jsonify({"ok": False, "message": "Invalid quantity."}), 400
+
         if new_qty <= 0:
             conn.execute("DELETE FROM cart_items WHERE id = ? AND session_id = ?", (item_id, owner))
         else:
-            conn.execute("UPDATE cart_items SET qty = ? WHERE id = ? AND session_id = ?", (min(row["stock"], new_qty), item_id, owner))
+            current_total = get_cart_total_qty(conn, owner)
+            other_total = current_total - row["qty"]
+            if other_total + new_qty > MAX_CART_ITEMS:
+                payload = build_cart_payload(conn, owner)
+                payload.update({
+                    "ok": False,
+                    "code": "CART_LIMIT_REACHED",
+                    "message": f"Maximum {MAX_CART_ITEMS} items allowed per user bag (COD fair-use cap).",
+                })
+                return jsonify(payload), 400
+            if new_qty > row["stock"]:
+                payload = build_cart_payload(conn, owner)
+                payload.update({
+                    "ok": False,
+                    "message": f"Only {row['stock']} unit(s) of {row['name']} left in stock.",
+                })
+                return jsonify(payload), 409
+            conn.execute(
+                "UPDATE cart_items SET qty = ? WHERE id = ? AND session_id = ?",
+                (new_qty, item_id, owner),
+            )
         conn.commit()
-        return jsonify(build_cart_payload(conn, owner))
+        payload = build_cart_payload(conn, owner)
+        payload["ok"] = True
+        return jsonify(payload)
 
 
 @app.route("/api/cart/<int:item_id>", methods=["DELETE"])
@@ -452,7 +566,9 @@ def delete_cart_item(item_id):
     with get_conn() as conn:
         conn.execute("DELETE FROM cart_items WHERE id = ? AND session_id = ?", (item_id, owner))
         conn.commit()
-        return jsonify(build_cart_payload(conn, owner))
+        payload = build_cart_payload(conn, owner)
+        payload["ok"] = True
+        return jsonify(payload)
 
 
 @app.route("/api/cart/promo", methods=["POST"])
@@ -527,10 +643,38 @@ def toggle_wishlist():
     return jsonify({"ok": True, "saved": saved, "ids": [i["id"] for i in items], "items": items})
 
 
+@app.route("/api/newsletter", methods=["POST"])
+def subscribe_newsletter():
+    data = request.get_json(silent=True) or {}
+    email = str(data.get("email", "")).strip().lower()
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+        return jsonify({"ok": False, "message": "Enter a valid email address."}), 400
+    with get_conn() as conn:
+        exists = conn.execute(
+            "SELECT 1 FROM newsletter_subscribers WHERE email = ?", (email,)
+        ).fetchone()
+        if exists:
+            return jsonify({"ok": True, "message": "You are already subscribed to drop alerts."})
+        conn.execute(
+            "INSERT INTO newsletter_subscribers (email, subscribed_at) VALUES (?, ?)",
+            (email, datetime.now().strftime("%Y-%m-%d %H:%M")),
+        )
+        conn.commit()
+    return jsonify({"ok": True, "message": "Subscribed! Early drop alerts will hit your inbox."}), 201
+
+
 @app.route("/api/checkout", methods=["POST"])
 def checkout():
-    owner = get_owner_key()
     uid = session.get("user_id")
+    if not uid:
+        return jsonify({
+            "ok": False,
+            "code": "AUTH_REQUIRED",
+            "message": "Please sign in or create an account before checking out.",
+            "login_url": "/login?next=/?checkout=1",
+        }), 401
+
+    owner = get_owner_key()
     data = request.get_json(silent=True) or {}
     name = str(data.get("name", "")).strip()
     phone = str(data.get("phone", "")).strip()
@@ -549,100 +693,114 @@ def checkout():
     if len(address) < 6 or len(city) < 2 or len(state) < 2:
         return jsonify({"ok": False, "message": "Please complete your full delivery address."}), 400
 
-    with get_conn() as conn:
-        cart = build_cart_payload(conn, owner)
-        if not cart["items"]:
-            return jsonify({"ok": False, "message": "Your shopping bag is empty."}), 400
+    try:
+        with get_conn() as conn:
+            cart = build_cart_payload(conn, owner)
+            if not cart["items"]:
+                return jsonify({"ok": False, "message": "Your shopping bag is empty."}), 400
+            if cart["count"] > MAX_CART_ITEMS:
+                return jsonify({
+                    "ok": False,
+                    "code": "CART_LIMIT_REACHED",
+                    "message": f"Maximum {MAX_CART_ITEMS} items allowed per order. Please reduce your bag.",
+                }), 400
 
-        if payment_method in ONLINE_METHODS:
-            label_map = {
-                "UPI": "UPI",
-                "Card": "Credit / Debit Card",
-                "NetBanking": "Net Banking",
-                "Wallet": "Wallets",
-            }
-            label = label_map.get(payment_method, payment_method)
-            return jsonify({
-                "ok": False,
-                "code": "PAYMENT_SERVER_DOWN",
-                "payment_method": payment_method,
-                "message": (
-                    f"{label} payment servers are currently down (HTTP 503: Gateway Unavailable). "
-                    "No amount was deducted and your bag is still saved. "
-                    "Please switch to Cash on Delivery (COD) to complete your order."
-                ),
-            }), 503
+            if payment_method in ONLINE_METHODS:
+                label_map = {
+                    "UPI": "UPI",
+                    "Card": "Credit / Debit Card",
+                    "NetBanking": "Net Banking",
+                    "Wallet": "Wallets",
+                }
+                label = label_map.get(payment_method, payment_method)
+                return jsonify({
+                    "ok": False,
+                    "code": "PAYMENT_SERVER_DOWN",
+                    "payment_method": payment_method,
+                    "message": (
+                        f"{label} payment servers are currently down (HTTP 503: Gateway Unavailable). "
+                        "No amount was deducted and your bag is still saved. "
+                        "Please switch to Cash on Delivery (COD) to complete your order."
+                    ),
+                }), 503
 
-        if payment_method != "COD":
-            return jsonify({"ok": False, "message": "Unsupported payment method selected."}), 400
+            if payment_method != "COD":
+                return jsonify({"ok": False, "message": "Unsupported payment method selected."}), 400
 
-        now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
-        order_id = f"NV-{datetime.now().strftime('%m%d')}-{secrets.token_hex(2).upper()}"
+            now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+            order_id = f"NV-{datetime.now().strftime('%m%d')}-{secrets.token_hex(2).upper()}"
 
-        conn.execute("""
-            INSERT INTO orders
-            (order_id, session_id, user_id, customer_name, phone, pincode, address, city, state,
-             payment_method, payment_status, promo_code, subtotal, discount, shipping, total, status, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            order_id, owner, uid, name, phone, pin, address, city, state,
-            "COD", "Pay on Delivery", cart["promo_code"],
-            cart["subtotal"], cart["discount"], cart["shipping"], cart["total"],
-            "Confirmed", now_str,
-        ))
+            # Atomic stock decrement before creating order record
+            for item in cart["items"]:
+                cur = conn.execute(
+                    "UPDATE products SET stock = stock - ? WHERE id = ? AND stock >= ?",
+                    (item["qty"], item["product_id"], item["qty"]),
+                )
+                if cur.rowcount == 0:
+                    raise OutOfStockError(item["name"])
 
-        for item in cart["items"]:
             conn.execute("""
-                INSERT INTO order_items
-                (order_id, product_id, product_name, size, color, unit_price, qty)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-            """, (order_id, item["product_id"], item["name"], item["size"], item["color"], item["price"], item["qty"]))
-            conn.execute(
-                "UPDATE products SET stock = MAX(0, stock - ?) WHERE id = ?",
-                (item["qty"], item["product_id"]),
-            )
+                INSERT INTO orders
+                (order_id, session_id, user_id, customer_name, phone, pincode, address, city, state,
+                 payment_method, payment_status, promo_code, subtotal, discount, shipping, total, status, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                order_id, owner, uid, name, phone, pin, address, city, state,
+                "COD", "Pay on Delivery", cart["promo_code"],
+                cart["subtotal"], cart["discount"], cart["shipping"], cart["total"],
+                "Confirmed", now_str,
+            ))
 
-        conn.execute("DELETE FROM cart_items WHERE session_id = ?", (owner,))
-        conn.commit()
-        session.pop("nova_promo", None)
+            for item in cart["items"]:
+                conn.execute("""
+                    INSERT INTO order_items
+                    (order_id, product_id, product_name, size, color, unit_price, qty)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                """, (order_id, item["product_id"], item["name"], item["size"], item["color"], item["price"], item["qty"]))
 
-        order = {
-            "order_id": order_id,
-            "created_at": now_str,
-            "customer_name": name,
-            "phone": phone,
-            "pincode": pin,
-            "address": address,
-            "city": city,
-            "state": state,
-            "payment_method": "COD",
-            "payment_status": "Pay on Delivery",
-            "status": "Confirmed",
-            "subtotal": cart["subtotal"],
-            "discount": cart["discount"],
-            "shipping": cart["shipping"],
-            "total": cart["total"],
-            "promo_code": cart["promo_code"],
-            "items": cart["items"],
-        }
-        return jsonify({"ok": True, "order": order}), 201
+            conn.execute("DELETE FROM cart_items WHERE session_id = ?", (owner,))
+            conn.commit()
+    except OutOfStockError as exc:
+        return jsonify({
+            "ok": False,
+            "code": "OUT_OF_STOCK",
+            "message": f"Sorry, {exc.product_name} does not have enough stock left. Please update your bag.",
+        }), 409
+
+    session.pop("nova_promo", None)
+    order = {
+        "order_id": order_id,
+        "created_at": now_str,
+        "customer_name": name,
+        "phone": phone,
+        "pincode": pin,
+        "address": address,
+        "city": city,
+        "state": state,
+        "payment_method": "COD",
+        "payment_status": "Pay on Delivery",
+        "status": "Confirmed",
+        "subtotal": cart["subtotal"],
+        "discount": cart["discount"],
+        "shipping": cart["shipping"],
+        "total": cart["total"],
+        "promo_code": cart["promo_code"],
+        "items": cart["items"],
+    }
+    return jsonify({"ok": True, "order": order}), 201
 
 
 @app.route("/api/orders", methods=["GET"])
 def list_orders():
-    owner = get_owner_key()
     uid = session.get("user_id")
+    if not uid:
+        return jsonify({"auth_required": True, "orders": []})
+    owner = get_owner_key()
     with get_conn() as conn:
-        if uid:
-            orders = conn.execute(
-                "SELECT * FROM orders WHERE user_id = ? OR session_id = ? ORDER BY created_at DESC, rowid DESC",
-                (uid, owner),
-            ).fetchall()
-        else:
-            orders = conn.execute(
-                "SELECT * FROM orders WHERE session_id = ? AND user_id IS NULL ORDER BY created_at DESC, rowid DESC",
-                (owner,),
-            ).fetchall()
+        orders = conn.execute(
+            "SELECT * FROM orders WHERE user_id = ? OR session_id = ? ORDER BY created_at DESC, rowid DESC",
+            (uid, owner),
+        ).fetchall()
         result = []
         for o in orders:
             items = conn.execute(
@@ -652,10 +810,9 @@ def list_orders():
             d = dict(o)
             d["items"] = [dict(it) for it in items]
             result.append(d)
-    return jsonify({"orders": result})
+    return jsonify({"auth_required": False, "orders": result})
 
 
 if __name__ == "__main__":
-    init_db()
     port = int(os.environ.get("PORT", 5050))
     app.run(host="127.0.0.1", port=port, debug=False)

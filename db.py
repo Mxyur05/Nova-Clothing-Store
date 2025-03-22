@@ -1,6 +1,8 @@
 import json
 import os
 import sqlite3
+from datetime import datetime
+from werkzeug.security import generate_password_hash
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 INSTANCE_DIR = os.path.join(BASE_DIR, "instance")
@@ -61,6 +63,15 @@ def get_conn():
 def init_db():
     with get_conn() as conn:
         conn.executescript("""
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                full_name TEXT NOT NULL,
+                email TEXT UNIQUE NOT NULL,
+                phone TEXT DEFAULT '',
+                password_hash TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS products (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
@@ -107,6 +118,7 @@ def init_db():
             CREATE TABLE IF NOT EXISTS orders (
                 order_id TEXT PRIMARY KEY,
                 session_id TEXT NOT NULL,
+                user_id INTEGER,
                 customer_name TEXT NOT NULL,
                 phone TEXT NOT NULL,
                 pincode TEXT NOT NULL,
@@ -135,7 +147,17 @@ def init_db():
                 qty INTEGER NOT NULL,
                 FOREIGN KEY(order_id) REFERENCES orders(order_id)
             );
+
+            CREATE TABLE IF NOT EXISTS newsletter_subscribers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                email TEXT UNIQUE NOT NULL,
+                subscribed_at TEXT NOT NULL
+            );
         """)
+
+        order_cols = {r["name"] for r in conn.execute("PRAGMA table_info(orders)").fetchall()}
+        if "user_id" not in order_cols:
+            conn.execute("ALTER TABLE orders ADD COLUMN user_id INTEGER;")
 
         for p in SEED_PRODUCTS:
             conn.execute("""
@@ -152,4 +174,15 @@ def init_db():
                 INSERT OR IGNORE INTO promos (code, discount_type, value, min_subtotal, active)
                 VALUES (?, ?, ?, ?, ?)
             """, pr)
+
+        conn.execute("""
+            INSERT OR IGNORE INTO users (full_name, email, phone, password_hash, created_at)
+            VALUES (?, ?, ?, ?, ?)
+        """, (
+            "Demo Shopper",
+            "demo@novastore.in",
+            "9876543210",
+            generate_password_hash("NovaDemo123"),
+            datetime.now().strftime("%Y-%m-%d %H:%M"),
+        ))
         conn.commit()

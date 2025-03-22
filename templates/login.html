@@ -3,7 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Sign In — NOVA</title>
+  <title>Sign In — Nova: Clothing Store</title>
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='img/favicon.svg') }}" />
   <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css') }}" />
   <link rel="stylesheet" href="{{ url_for('static', filename='css/auth.css') }}" />
 </head>
@@ -14,7 +15,7 @@
       <a href="{{ url_for('index') }}" class="auth-back">← Back to Store</a>
     </div>
     <h1>Welcome back</h1>
-    <p class="auth-sub">Sign in to sync your bag, wishlist, and order history across visits.</p>
+    <p class="auth-sub">Sign in to sync your bag, unlock checkout, and view your order history.</p>
 
     {% if notice %}
       <div class="auth-alert ok">{{ notice }}</div>
@@ -41,7 +42,7 @@
       <div>Email: <strong>demo@novastore.in</strong> · Password: <strong>NovaDemo123</strong></div>
     </div>
 
-    <p class="auth-foot">New to NOVA? <a href="{{ url_for('register') }}">Create an account</a></p>
+    <p class="auth-foot">New to NOVA? <a href="{{ url_for('register', next=next_url) if next_url else url_for('register') }}">Create an account</a></p>
   </main>
 </body>
 </html>
