@@ -3,12 +3,13 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>NOVA — Contemporary Apparel</title>
+  <title>Nova: Clothing Store</title>
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='img/favicon.svg') }}" />
   <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css') }}" />
 </head>
 <body>
   <div class="ticker">
-    Free shipping above ₹1,999 · Codes: <strong>NOVA10</strong> (10% off) · <strong>FIRST200</strong> (₹200 off ₹1,499+) · <span id="tickerStatus">Checking payment status...</span>
+    Free shipping above ₹1,999 · Max <strong>{{ max_items }} items/order</strong> · Codes: <strong>NOVA10</strong> (10% off) · <strong>FIRST200</strong> (₹200 off ₹1,499+) · <span id="tickerStatus">Checking payment status...</span>
   </div>
 
   <header class="header">
@@ -21,6 +22,14 @@
         <button id="ordersOpenBtn" class="icon-btn" type="button">Orders <span id="orderBadge" class="badge">0</span></button>
         <button id="wishOpenBtn" class="icon-btn" type="button">Saved <span id="wishBadge" class="badge">0</span></button>
         <button id="cartOpenBtn" class="icon-btn primary-btn" type="button">Bag <span id="cartBadge" class="badge dark">0</span></button>
+        {% if user %}
+          <span class="user-pill" title="{{ user.email }}">Hi, {{ user.first_name }}</span>
+          <form method="post" action="{{ url_for('logout') }}" class="inline-form">
+            <button type="submit" class="icon-btn">Logout</button>
+          </form>
+        {% else %}
+          <a href="{{ url_for('login') }}" class="icon-btn link-pill">Login</a>
+        {% endif %}
       </nav>
     </div>
   </header>
@@ -31,10 +40,10 @@
         <div>
           <p class="eyebrow">SS25 Collection · Full-Stack Storefront</p>
           <h1>Clean silhouettes built for daily wear.</h1>
-          <p class="hero-copy">Heavyweight cottons, breathable linens, and utility essentials backed by a Flask + SQLite store engine. Cash on Delivery is live across India.</p>
+          <p class="hero-copy">Heavyweight cottons, breathable linens, and utility essentials backed by Flask + SQLite with hashed auth, server-validated promos, a 4-item fair-use bag cap, and resilient COD checkout.</p>
           <div class="hero-cta-row">
             <a href="#sections" class="cta-btn">Browse Sections</a>
-            <a href="#catalog" class="ghost-btn link-btn">Shop All 16 Items</a>
+            <a href="#sale" class="ghost-btn link-btn">End of Season Sale</a>
           </div>
         </div>
         <div class="hero-card" id="heroShowcase"></div>
@@ -54,8 +63,8 @@
         <div id="categoryPills" class="pills" role="tablist" aria-label="Sections"></div>
         <div class="toolbar-right">
           <label class="price-filter" for="maxPriceRange">
-            <span>Max Price: <strong id="maxPriceLabel">₹3,000</strong></span>
-            <input id="maxPriceRange" type="range" min="500" max="3000" step="100" value="3000" />
+            <span>Max Price: <strong id="maxPriceLabel">₹3,800</strong></span>
+            <input id="maxPriceRange" type="range" min="500" max="3800" step="100" value="3800" />
           </label>
           <select id="sortSelect" aria-label="Sort products">
             <option value="featured">Sort: Featured (By Section)</option>
@@ -73,12 +82,115 @@
       </div>
       <div id="catalogMount"></div>
     </section>
+
+    <section id="sale" class="sale-band">
+      <div class="container">
+        <div class="sale-banner">
+          <div>
+            <p class="sale-eyebrow">Season Clearance · Live Offers</p>
+            <h2>Up to 36% off essential drops.</h2>
+            <p class="sale-copy">Stack a verified promo code at checkout. To prevent bulk COD abuse, every order is capped at <strong>{{ max_items }} items per user</strong> and requires a quick sign-in before placing the order.</p>
+          </div>
+          <div class="promo-cards">
+            <div class="promo-card">
+              <div class="promo-code-row">
+                <strong>NOVA10</strong>
+                <button type="button" class="copy-code-btn" data-copy="NOVA10">Copy</button>
+              </div>
+              <span>10% off on any bag value · No minimum</span>
+            </div>
+            <div class="promo-card">
+              <div class="promo-code-row">
+                <strong>FIRST200</strong>
+                <button type="button" class="copy-code-btn" data-copy="FIRST200">Copy</button>
+              </div>
+              <span>Flat ₹200 off orders ₹1,499 and above</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="sale-picks-head">
+          <h3>Top Markdowns Right Now</h3>
+          <button id="viewAllDiscountsBtn" type="button" class="link-reset">Sort full catalog by discount →</button>
+        </div>
+        <div id="saleGrid" class="product-grid"></div>
+
+        <div class="trust-strip">
+          <div class="trust-item">
+            <strong>240–360 GSM Fabrics</strong>
+            <span>Heavyweight cottons, brushed fleece &amp; breathable linen weaves</span>
+          </div>
+          <div class="trust-item">
+            <strong>Verified COD Cap</strong>
+            <span>Max {{ max_items }} items per user order to prevent fake bulk bookings</span>
+          </div>
+          <div class="trust-item">
+            <strong>Free Shipping ₹1,999+</strong>
+            <span>Flat ₹99 below threshold across valid 6-digit Indian pincodes</span>
+          </div>
+          <div class="trust-item">
+            <strong>7-Day Easy Exchange</strong>
+            <span>Hassle-free size swaps on unworn garments with tags intact</span>
+          </div>
+        </div>
+      </div>
+    </section>
   </main>
 
-  <footer class="footer">
-    <div class="container footer-wrap">
-      <div><strong>NOVA.</strong> Full-stack apparel storefront · Flask + SQLite · Semester 4 project by Mayur Bipin Mishra</div>
-      <div class="muted">COD live · Online payment gateways currently under simulated maintenance (HTTP 503)</div>
+  <footer class="site-footer">
+    <div class="container footer-grid">
+      <div class="footer-brand-col">
+        <a href="#top" class="brand footer-brand">NOVA<span>.</span></a>
+        <p class="footer-desc">Contemporary everyday apparel storefront engineered with Python Flask, SQLite, hashed session auth, atomic stock control, and simulated HTTP 503 payment-gateway fallback.</p>
+        <div class="footer-status">
+          <span class="dot-live"></span> COD Operational · Online Gateways (503 Demo)
+        </div>
+      </div>
+
+      <div class="footer-col">
+        <h4>Shop Sections</h4>
+        <ul>
+          <li><button type="button" class="footer-link" data-footer-sec="All">All Apparel</button></li>
+          <li><button type="button" class="footer-link" data-footer-sec="Men">Men</button></li>
+          <li><button type="button" class="footer-link" data-footer-sec="Women">Women</button></li>
+          <li><button type="button" class="footer-link" data-footer-sec="Unisex">Unisex</button></li>
+          <li><button type="button" class="footer-link" data-footer-sec="Accessories">Accessories</button></li>
+          <li><a href="#sale" class="footer-link">Season Sale</a></li>
+        </ul>
+      </div>
+
+      <div class="footer-col">
+        <h4>Account &amp; Info</h4>
+        <ul>
+          {% if user %}
+            <li><button type="button" class="footer-link" id="footerOrdersLink">Order History</button></li>
+          {% else %}
+            <li><a href="{{ url_for('login') }}" class="footer-link">Sign In</a></li>
+            <li><a href="{{ url_for('register') }}" class="footer-link">Create Account</a></li>
+          {% endif %}
+          <li><button type="button" class="footer-link" data-info="shipping">Shipping &amp; COD Policy</button></li>
+          <li><button type="button" class="footer-link" data-info="returns">Returns &amp; Exchanges</button></li>
+          <li><button type="button" class="footer-link" data-info="sizing">Size Guide</button></li>
+          <li><button type="button" class="footer-link" data-info="gateway">Payment Gateway Note</button></li>
+        </ul>
+      </div>
+
+      <div class="footer-col">
+        <h4>Drop Alerts</h4>
+        <p class="footer-desc">Get notified when new drops land or clearance stock opens.</p>
+        <form id="newsletterForm" class="newsletter-form">
+          <input id="newsletterEmail" type="email" placeholder="you@example.com" required aria-label="Email for drop alerts" />
+          <button type="submit">Join</button>
+        </form>
+        <p id="newsletterMsg" class="newsletter-msg"></p>
+      </div>
+    </div>
+
+    <div class="footer-bottom">
+      <div class="container footer-bottom-wrap">
+        <span>© 2025 Nova: Clothing Store · Built by <strong>Mayur Bipin Mishra</strong> (<a href="https://github.com/Mxyur05/Nova-Clothing-Store" target="_blank" rel="noopener noreferrer">@Mxyur05</a>)</span>
+        <span>MIT License · Portfolio Full-Stack Showcase</span>
+      </div>
     </div>
   </footer>
 
@@ -86,7 +198,7 @@
 
   <aside id="cartDrawer" class="drawer hidden" aria-label="Shopping Bag">
     <div class="drawer-head">
-      <h2>Your Bag</h2>
+      <h2>Your Bag <span id="bagLimitLabel" class="limit-head-pill">0/{{ max_items }}</span></h2>
       <button class="close-btn" type="button" data-close="all">&times;</button>
     </div>
     <div id="shipBarWrap" class="ship-bar-wrap"></div>
@@ -122,14 +234,30 @@
 
   <div id="checkoutModal" class="modal hidden" role="dialog" aria-modal="true">
     <button class="close-btn modal-close" type="button" data-close="all">&times;</button>
-    <div id="checkoutFormWrap">
+
+    <div id="checkoutAuthGate" class="auth-gate hidden">
+      <p class="eyebrow">Account Required</p>
+      <h2>Please sign in to checkout</h2>
+      <p class="muted" style="margin:8px 0 18px;">
+        Orders require a verified user session so we can track your receipt, enforce the {{ max_items }}-item per-user cap, and sync your bag safely. Your current bag items will move into your account automatically.
+      </p>
+      <div class="gate-actions">
+        <a href="{{ url_for('login', next='/?checkout=1') }}" class="cta-btn">Sign In &amp; Checkout</a>
+        <a href="{{ url_for('register', next='/?checkout=1') }}" class="ghost-btn">Create Account</a>
+      </div>
+      <div class="demo-box" style="margin-top:18px;">
+        <strong>Demo account:</strong> <code>demo@novastore.in</code> · Password: <code>NovaDemo123</code>
+      </div>
+    </div>
+
+    <div id="checkoutFormWrap" class="hidden">
       <h2>Checkout</h2>
       <div id="checkoutSummary" class="co-summary"></div>
       <form id="checkoutForm" class="co-form">
         <input id="coName" type="text" placeholder="Full Name" required />
         <div class="two-col">
-          <input id="coPhone" type="tel" maxlength="10" placeholder="10-digit Mobile (e.g. 9876543210)" required />
-          <input id="coPin" type="text" maxlength="6" placeholder="6-digit Pincode (e.g. 421301)" required />
+          <input id="coPhone" type="tel" maxlength="10" pattern="[6-9][0-9]{9}" placeholder="10-digit Mobile (e.g. 9876543210)" required />
+          <input id="coPin" type="text" maxlength="6" pattern="[0-9]{6}" placeholder="6-digit Pincode (e.g. 421301)" required />
         </div>
         <input id="coAddress" type="text" placeholder="Flat, Building, Street, Locality" required />
         <div class="two-col">
@@ -143,7 +271,7 @@
             <input type="radio" name="payMethod" value="COD" checked />
             <div>
               <strong>Cash on Delivery (COD)</strong>
-              <span class="pay-sub">Pay when your parcel arrives</span>
+              <span class="pay-sub">Pay when your parcel arrives · Recommended</span>
             </div>
             <span class="status-pill ok">Live</span>
           </label>
@@ -181,6 +309,8 @@
           </label>
         </fieldset>
 
+        <p id="onlineHint" class="online-hint hidden">Heads up: online payment processors are currently reporting downtime — submitting may return HTTP 503.</p>
+
         <div id="gatewayDownBox" class="gateway-down hidden">
           <div class="gd-title">HTTP 503 — Payment Server Down</div>
           <p id="gatewayDownMsg"></p>
@@ -191,6 +321,7 @@
         <button id="placeOrderBtn" class="cta-btn full" type="submit">Place Order</button>
       </form>
     </div>
+
     <div id="orderReceipt" class="hidden"></div>
   </div>
 
@@ -198,6 +329,11 @@
     <button class="close-btn modal-close" type="button" data-close="all">&times;</button>
     <h2>Order History</h2>
     <div id="ordersList" class="orders-list"></div>
+  </div>
+
+  <div id="infoModal" class="modal hidden" role="dialog" aria-modal="true">
+    <button class="close-btn modal-close" type="button" data-close="all">&times;</button>
+    <div id="infoModalBody"></div>
   </div>
 
   <div id="toast" class="toast hidden" role="status"></div>
