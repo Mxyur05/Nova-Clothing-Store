@@ -1,47 +1,38 @@
-# NOVA — Full-Stack Clothing Storefront
+# Nova: Clothing Store
 
-![Python](https://img.shields.io/badge/Python-3.10+-3776AB?style=flat&logo=python&logoColor=white)
-![Flask](https://img.shields.io/badge/Flask-3.x-000000?style=flat&logo=flask&logoColor=white)
-![SQLite](https://img.shields.io/badge/SQLite-3-003B57?style=flat&logo=sqlite&logoColor=white)
-![JavaScript](https://img.shields.io/badge/JavaScript-ES6+-F7DF1E?style=flat&logo=javascript&logoColor=black)
+![Python](https://img.shields.io/badge/Python-3.10+-111214?style=flat&logo=python&logoColor=white)
+![Flask](https://img.shields.io/badge/Flask-3.x-111214?style=flat&logo=flask&logoColor=white)
+![SQLite](https://img.shields.io/badge/SQLite-3-374151?style=flat&logo=sqlite&logoColor=white)
+![JavaScript](https://img.shields.io/badge/JavaScript-ES6+-555c68?style=flat&logo=javascript&logoColor=white)
 
-A Semester 4 full-stack apparel storefront showcase built with Python (Flask), SQLite, Jinja2 templates, responsive CSS Grid/Flexbox, and Vanilla JavaScript. Designed to demonstrate end-to-end e-commerce flows — user authentication, sectioned catalog filtering, persistent cart/wishlist merging, promo validation, transactional Cash on Delivery orders, and graceful HTTP `503` payment-gateway outage handling.
+A Semester 4 full-stack apparel storefront built with Python (Flask), SQLite, Jinja2 templates, responsive CSS Grid/Flexbox, and Vanilla JavaScript. Features a crisp monochrome light-grey + black UI, hashed session authentication, a 4-item per-user fair-use bag cap, login-gated transactional Cash on Delivery (COD) checkout, atomic inventory checks, a live season sale showcase, newsletter persistence, and graceful HTTP `503` payment-gateway outage handling.
 
-> **Showcase Note:** No external payment processor or live merchant keys are connected. Cash on Delivery (COD) runs end-to-end against SQLite, while online payment options (UPI, Card, Net Banking, Wallets) intentionally return **HTTP `503 Service Unavailable`** to demonstrate resilient fallback UX without losing the customer's bag.
+> **Showcase Note:** No live merchant gateway is attached. **Cash on Delivery (COD)** completes end-to-end SQLite transactions with stock decrement and receipts. Online options (**UPI, Card, Net Banking, Wallets**) intentionally return **HTTP `503 Service Unavailable`** to demonstrate resilient failure UX with zero bag loss and one-click fallback to COD.
 
 ---
 
 ## Key Features
 
-| Area | What it does |
+| Area | Details |
 | --- | --- |
-| **User Accounts** | Dedicated `/login`, `/register`, and `POST /logout` flows using Werkzeug password hashing (`scrypt`/`pbkdf2`) and signed Flask sessions. |
-| **Cart & Wishlist Sync** | Guest items added before login automatically merge into the user's SQLite-backed cart and wishlist upon sign-in or registration, and persist across sessions. |
-| **Sectioned Catalog (16 Items)** | **Men**, **Women**, **Unisex**, and **Accessories** shelves with homepage section tiles, inline SVG garment renders, live search, max-price slider, and 6 sort modes (Featured, Price Low/High, Biggest Discount, Top Rated, Newest). |
-| **Quick View & Variants** | Colorway swatches directly on product cards plus a quick-view modal with fabric notes, stock count, and size selection. |
-| **Promos & Shipping** | Server-validated promo codes (`NOVA10` for 10% off; `FIRST200` for Rs. 200 off orders >= Rs. 1,499) and a live free-shipping progress bar above Rs. 1,999. |
-| **Checkout & Outage Fallback** | Validates 10-digit Indian mobile numbers and 6-digit pincodes. **COD** writes the order transactionally to SQLite, decrements stock, and displays a receipt + Order History. **UPI / Card / Net Banking / Wallets** trigger a simulated HTTP `503` error banner with a one-click **Switch to COD** action. |
+| **User Auth & Cart Sync** | Dedicated `/login`, `/register`, and `POST /logout` flows using Werkzeug password hashing (`scrypt`/`pbkdf2`), `HttpOnly` signed sessions, and safe `next` redirects. Guest bags and wishlists automatically merge into the user account on sign-in. |
+| **Login-Gated Checkout** | Guests can browse, filter, and fill their bag freely, but checking out opens a Sign In Required gate (and `POST /api/checkout` enforces `401 Unauthorized` server-side). After signing in via `?checkout=1`, checkout opens automatically. |
+| **4-Item Per-User Bag Limit** | Enforced consistently on UI button states (`In Bag (N) · + Add` → `Limit 4/4`), bag drawer `+` controls, `POST /api/cart`, `PATCH /api/cart/<id>`, `POST /api/checkout`, and during guest-to-account bag merge (preventing bulk COD abuse). |
+| **Sectioned Catalog (16 Items)** | **Men**, **Women**, **Unisex**, and **Accessories** shelves with section tiles, inline SVG garment renders, swatch switching, quick-view modal, live search, max-price slider, and 6 sort modes. |
+| **Sale Section, Promos & Trust Bar** | Top-markdown showcase pulled dynamically from SQLite, one-click Copy promo cards (`NOVA10` for 10% off; `FIRST200` for Rs. 200 off orders >= Rs. 1,499), and shipping/quality/exchange policy cards. |
+| **Atomic Checkout & Hardening** | Validates Indian 10-digit mobile numbers and 6-digit pincodes, computes all totals strictly server-side from DB prices, performs atomic `stock >= qty` updates (rolling back with `409 Conflict` if short), sanitizes integer inputs, and sends `nosniff` / `DENY` security headers. |
+| **Full Footer & Newsletter** | Multi-column black footer with section jumps, live policy/size-guide modals, and SQLite-backed email drop alerts (`POST /api/newsletter`). |
 
 ---
 
 ## Demo Showcase Account
 
-A seeded account is created automatically on first run (local SQLite only):
+Auto-seeded on first startup inside local `instance/nova.db`:
 
 | Field | Value |
 | --- | --- |
 | **Email** | `demo@novastore.in` |
 | **Password** | `NovaDemo123` |
-
-You can also register any new account from `/register` or browse and check out as a guest.
-
----
-
-## Tech Stack
-
-- **Backend:** Python 3, Flask 3.x, Werkzeug security utilities, SQLite3 (parameterized SQL queries)
-- **Frontend:** HTML5 (Jinja2), CSS3 (Grid / Flexbox, custom properties), Vanilla JavaScript (Fetch API)
-- **Graphics:** Zero-dependency inline SVG garment silhouettes (works completely offline)
 
 ---
 
@@ -55,51 +46,54 @@ You can also register any new account from `/register` or browse and check out a
     pip install -r requirements.txt
     python app.py
 
-Open `http://127.0.0.1:5050` in your browser. The SQLite database (`instance/nova.db`), seeded 16-item catalog, promos, and demo account initialize automatically.
+Open `http://127.0.0.1:5050` in your browser. Database tables, 16 products, promo codes, and the demo account initialize automatically on import.
 
 ---
 
-## Pages & REST API
+## Routes & REST API
 
 ### Web Routes
-- `GET /` — Sectioned storefront
-- `GET / POST /login` — User sign-in page
-- `GET / POST /register` — Account creation page
-- `POST /logout` — Clears user session and resets guest bag
+- `GET /` — Storefront, sale section, and footer
+- `GET / POST /login` — Sign-in page (supports `?next=/?checkout=1`)
+- `GET / POST /register` — Registration page (supports `?next=/?checkout=1`)
+- `POST /logout` — Clears user session and starts a fresh guest session
 
 ### JSON Endpoints
-- `GET /api/health` — Database, auth, COD, and simulated gateway health status
-- `GET /api/me` — Current authenticated user state
+- `GET /api/health` — Database, auth, COD cap, and simulated gateway status
+- `GET /api/me` — Active user session state and `max_items`
 - `GET /api/sections` — Section item counts and starting prices
-- `GET /api/products?section=&search=&max_price=&sort=` — Filtered and sorted catalog
+- `GET /api/products?section=&search=&max_price=&sort=` — Filtered & sorted catalog
 - `GET /api/products/<id>` — Single product detail
-- `GET /api/cart` · `POST /api/cart` · `PATCH /api/cart/<item_id>` · `DELETE /api/cart/<item_id>`
-- `POST /api/cart/promo` — Validates `NOVA10` / `FIRST200` server-side
-- `GET /api/wishlist` · `POST /api/wishlist/toggle`
-- `POST /api/checkout` — Processes COD (`201`) or returns gateway outage (`503`) for online modes
-- `GET /api/orders` — User-scoped (or guest session-scoped) order history
+- `GET /api/cart` · `POST /api/cart` · `PATCH /api/cart/<id>` · `DELETE /api/cart/<id>` — Persistent bag (max 4 items)
+- `POST /api/cart/promo` — Server-side validation for `NOVA10` / `FIRST200`
+- `GET /api/wishlist` · `POST /api/wishlist/toggle` — Saved items sync
+- `POST /api/newsletter` — Saves drop-alert email subscribers to SQLite
+- `POST /api/checkout` — Requires auth (`401`), processes COD atomically (`201`), checks stock (`409`), simulates online outage (`503`)
+- `GET /api/orders` — Authenticated user order history
 
 ---
 
 ## Project Structure
 
     Nova-Clothing-Store/
-    ├── app.py                  # Flask routes, auth, cart merge & checkout API
-    ├── db.py                   # SQLite schema, migration & seed data
+    ├── app.py                  # Flask routes, auth, 4-item cap, atomic checkout & API
+    ├── db.py                   # SQLite schema, safe migrations & seed data
     ├── requirements.txt
     ├── LICENSE
     ├── README.md
     ├── templates/
-    │   ├── index.html          # Main storefront
+    │   ├── index.html          # Storefront, sale band, footer & modals
     │   ├── login.html          # Sign-in page
-    │   └── register.html       # Registration page
+    │   └── register.html       # Account creation page
     └── static/
+        ├── img/
+        │   └── favicon.svg     # Monochrome N favicon
         ├── css/
-        │   ├── styles.css      # Storefront layout & components
-        │   └── auth.css        # Login & registration card styling
+        │   ├── styles.css      # Light grey + black storefront theme
+        │   └── auth.css        # Login & registration styling
         └── js/
             ├── svg.js          # Inline SVG garment renderer
-            └── app.js          # Storefront API client & UI state
+            └── app.js          # API client, button states, checkout gate & filters
 
 ---
 
