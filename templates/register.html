@@ -2,7 +2,8 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#111214" />
   <title>Create Account — Nova: Clothing Store</title>
   <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='img/favicon.svg') }}" />
   <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css') }}" />
@@ -15,7 +16,7 @@
       <a href="{{ url_for('index') }}" class="auth-back">← Back to Store</a>
     </div>
     <h1>Create account</h1>
-    <p class="auth-sub">Items already in your bag move to your new account automatically (up to 4 items).</p>
+    <p class="auth-sub">Items already in your bag move to your new account automatically (up to 4 units per product).</p>
 
     {% if error %}
       <div class="auth-alert err">{{ error }}</div>

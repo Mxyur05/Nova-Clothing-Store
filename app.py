@@ -46,7 +46,7 @@ SORT_MAP = {
 }
 FREE_SHIP_THRESHOLD = 1999
 SHIPPING_FEE = 99
-MAX_CART_ITEMS = 4
+MAX_QTY_PER_PRODUCT = 4
 ONLINE_METHODS = {"UPI", "Card", "NetBanking", "Wallet"}
 
 
@@ -101,10 +101,10 @@ def safe_next_url(target):
     return url_for("index")
 
 
-def get_cart_total_qty(conn, owner_key):
+def get_product_qty_in_cart(conn, owner_key, product_id):
     row = conn.execute(
-        "SELECT COALESCE(SUM(qty), 0) AS total_qty FROM cart_items WHERE session_id = ?",
-        (owner_key,),
+        "SELECT COALESCE(SUM(qty), 0) AS total_qty FROM cart_items WHERE session_id = ? AND product_id = ?",
+        (owner_key, product_id),
     ).fetchone()
     return int(row["total_qty"])
 
@@ -113,9 +113,6 @@ def merge_guest_into_user(conn, guest_sid, user_id):
     if not guest_sid or guest_sid.startswith("user:"):
         return
     user_key = f"user:{user_id}"
-
-    user_qty = get_cart_total_qty(conn, user_key)
-    remaining_slots = max(0, MAX_CART_ITEMS - user_qty)
     dropped = 0
 
     guest_cart = conn.execute(
@@ -127,7 +124,11 @@ def merge_guest_into_user(conn, guest_sid, user_id):
         if not prod or prod["stock"] <= 0:
             dropped += row["qty"]
             continue
-        if remaining_slots <= 0:
+
+        # Enforce cap strictly per product per user
+        user_prod_qty = get_product_qty_in_cart(conn, user_key, row["product_id"])
+        remaining_for_product = max(0, MAX_QTY_PER_PRODUCT - user_prod_qty)
+        if remaining_for_product <= 0:
             dropped += row["qty"]
             continue
 
@@ -135,13 +136,12 @@ def merge_guest_into_user(conn, guest_sid, user_id):
             "SELECT id, qty FROM cart_items WHERE session_id = ? AND product_id = ? AND size = ? AND color = ?",
             (user_key, row["product_id"], row["size"], row["color"]),
         ).fetchone()
-        can_take = min(row["qty"], remaining_slots)
+        can_take = min(row["qty"], remaining_for_product)
         if existing:
             room_stock = max(0, prod["stock"] - existing["qty"])
             take = min(can_take, room_stock)
             if take > 0:
                 conn.execute("UPDATE cart_items SET qty = ? WHERE id = ?", (existing["qty"] + take, existing["id"]))
-                remaining_slots -= take
             dropped += max(0, row["qty"] - take)
         else:
             take = min(can_take, prod["stock"])
@@ -150,13 +150,12 @@ def merge_guest_into_user(conn, guest_sid, user_id):
                     "INSERT INTO cart_items (session_id, product_id, size, color, qty) VALUES (?, ?, ?, ?, ?)",
                     (user_key, row["product_id"], row["size"], row["color"], take),
                 )
-                remaining_slots -= take
             dropped += max(0, row["qty"] - take)
     conn.execute("DELETE FROM cart_items WHERE session_id = ?", (guest_sid,))
 
     if dropped > 0:
         session["nova_notice"] = (
-            f"Limit is {MAX_CART_ITEMS} items per user bag — {dropped} extra item(s) could not be merged."
+            f"Limit is {MAX_QTY_PER_PRODUCT} units per product — {dropped} extra unit(s) could not be merged."
         )
 
     guest_wish = conn.execute(
@@ -200,6 +199,11 @@ def build_cart_payload(conn, owner_key, consume_notice=False):
         ORDER BY c.id DESC
     """, (owner_key,)).fetchall()
 
+    product_totals = {}
+    for r in rows:
+        pid = r["product_id"]
+        product_totals[pid] = product_totals.get(pid, 0) + int(r["qty"])
+
     items = []
     subtotal = 0
     count = 0
@@ -218,6 +222,7 @@ def build_cart_payload(conn, owner_key, consume_notice=False):
             "price": r["price"],
             "mrp": r["mrp"],
             "qty": r["qty"],
+            "product_total_qty": product_totals[r["product_id"]],
             "line_total": line_total,
             "stock": r["stock"],
         })
@@ -253,7 +258,8 @@ def build_cart_payload(conn, owner_key, consume_notice=False):
     return {
         "items": items,
         "count": count,
-        "max_items": MAX_CART_ITEMS,
+        "max_per_product": MAX_QTY_PER_PRODUCT,
+        "product_totals": product_totals,
         "subtotal": subtotal,
         "promo_code": promo_code,
         "promo_note": promo_note,
@@ -273,7 +279,7 @@ def favicon():
 @app.route("/")
 def index():
     get_owner_key()
-    return render_template("index.html", user=get_current_user(), max_items=MAX_CART_ITEMS)
+    return render_template("index.html", user=get_current_user(), max_per_product=MAX_QTY_PER_PRODUCT)
 
 
 @app.route("/login", methods=["GET", "POST"])
@@ -371,7 +377,7 @@ def logout():
 @app.route("/api/me")
 def api_me():
     user = get_current_user()
-    return jsonify({"authenticated": bool(user), "user": user, "max_items": MAX_CART_ITEMS})
+    return jsonify({"authenticated": bool(user), "user": user, "max_per_product": MAX_QTY_PER_PRODUCT})
 
 
 @app.route("/api/health")
@@ -380,7 +386,7 @@ def health():
         "status": "ok",
         "database": "sqlite",
         "auth": "session-hashed",
-        "max_cart_items": MAX_CART_ITEMS,
+        "max_per_product": MAX_QTY_PER_PRODUCT,
         "cod_service": "operational",
         "online_payment_gateway": "down",
         "gateway_message": "Online payment servers are currently experiencing an outage (HTTP 503). COD remains live.",
@@ -459,8 +465,8 @@ def add_to_cart():
     data = request.get_json(silent=True) or {}
     product_id = str(data.get("product_id", "")).strip()
     qty = safe_int(data.get("qty", 1), default=None)
-    if qty is None or qty < 1 or qty > MAX_CART_ITEMS:
-        return jsonify({"ok": False, "message": f"Quantity must be between 1 and {MAX_CART_ITEMS}."}), 400
+    if qty is None or qty < 1 or qty > MAX_QTY_PER_PRODUCT:
+        return jsonify({"ok": False, "message": f"Quantity must be between 1 and {MAX_QTY_PER_PRODUCT}."}), 400
 
     with get_conn() as conn:
         prod = conn.execute("SELECT * FROM products WHERE id = ?", (product_id,)).fetchone()
@@ -469,13 +475,13 @@ def add_to_cart():
         if prod["stock"] <= 0:
             return jsonify({"ok": False, "message": "This item is currently out of stock."}), 409
 
-        current_total = get_cart_total_qty(conn, owner)
-        if current_total + qty > MAX_CART_ITEMS:
+        current_prod_qty = get_product_qty_in_cart(conn, owner, product_id)
+        if current_prod_qty + qty > MAX_QTY_PER_PRODUCT:
             payload = build_cart_payload(conn, owner)
             payload.update({
                 "ok": False,
-                "code": "CART_LIMIT_REACHED",
-                "message": f"Limit reached: maximum {MAX_CART_ITEMS} items allowed per user bag.",
+                "code": "PRODUCT_LIMIT_REACHED",
+                "message": f"Limit reached: max {MAX_QTY_PER_PRODUCT} units of {prod['name']} per user.",
             })
             return jsonify(payload), 400
 
@@ -501,8 +507,9 @@ def add_to_cart():
             )
         conn.commit()
         payload = build_cart_payload(conn, owner)
+    new_prod_qty = payload["product_totals"].get(product_id, qty)
     payload["ok"] = True
-    payload["message"] = f"Added {prod['name']} ({size}) to your bag ({payload['count']}/{MAX_CART_ITEMS})."
+    payload["message"] = f"Added {prod['name']} ({size}) — {new_prod_qty}/{MAX_QTY_PER_PRODUCT} for this item."
     return jsonify(payload), 201
 
 
@@ -513,7 +520,7 @@ def update_cart_item(item_id):
 
     with get_conn() as conn:
         row = conn.execute("""
-            SELECT c.id, c.qty, p.stock, p.name FROM cart_items c
+            SELECT c.id, c.product_id, c.qty, p.stock, p.name FROM cart_items c
             JOIN products p ON p.id = c.product_id
             WHERE c.id = ? AND c.session_id = ?
         """, (item_id, owner)).fetchone()
@@ -533,14 +540,14 @@ def update_cart_item(item_id):
         if new_qty <= 0:
             conn.execute("DELETE FROM cart_items WHERE id = ? AND session_id = ?", (item_id, owner))
         else:
-            current_total = get_cart_total_qty(conn, owner)
-            other_total = current_total - row["qty"]
-            if other_total + new_qty > MAX_CART_ITEMS:
+            current_prod_qty = get_product_qty_in_cart(conn, owner, row["product_id"])
+            other_prod_qty = current_prod_qty - row["qty"]
+            if other_prod_qty + new_qty > MAX_QTY_PER_PRODUCT:
                 payload = build_cart_payload(conn, owner)
                 payload.update({
                     "ok": False,
-                    "code": "CART_LIMIT_REACHED",
-                    "message": f"Maximum {MAX_CART_ITEMS} items allowed per user bag (COD fair-use cap).",
+                    "code": "PRODUCT_LIMIT_REACHED",
+                    "message": f"Limit reached: max {MAX_QTY_PER_PRODUCT} units of {row['name']} per user.",
                 })
                 return jsonify(payload), 400
             if new_qty > row["stock"]:
@@ -568,6 +575,19 @@ def delete_cart_item(item_id):
         conn.commit()
         payload = build_cart_payload(conn, owner)
         payload["ok"] = True
+        return jsonify(payload)
+
+
+@app.route("/api/cart/product/<product_id>", methods=["DELETE"])
+def delete_product_from_cart(product_id):
+    owner = get_owner_key()
+    with get_conn() as conn:
+        prod = conn.execute("SELECT name FROM products WHERE id = ?", (product_id,)).fetchone()
+        conn.execute("DELETE FROM cart_items WHERE session_id = ? AND product_id = ?", (owner, product_id))
+        conn.commit()
+        payload = build_cart_payload(conn, owner)
+        payload["ok"] = True
+        payload["message"] = f"Removed {prod['name']} from your bag." if prod else "Item removed from bag."
         return jsonify(payload)
 
 
@@ -698,12 +718,14 @@ def checkout():
             cart = build_cart_payload(conn, owner)
             if not cart["items"]:
                 return jsonify({"ok": False, "message": "Your shopping bag is empty."}), 400
-            if cart["count"] > MAX_CART_ITEMS:
-                return jsonify({
-                    "ok": False,
-                    "code": "CART_LIMIT_REACHED",
-                    "message": f"Maximum {MAX_CART_ITEMS} items allowed per order. Please reduce your bag.",
-                }), 400
+
+            for pid, pqty in cart["product_totals"].items():
+                if pqty > MAX_QTY_PER_PRODUCT:
+                    return jsonify({
+                        "ok": False,
+                        "code": "PRODUCT_LIMIT_REACHED",
+                        "message": f"Maximum {MAX_QTY_PER_PRODUCT} units per product allowed per order.",
+                    }), 400
 
             if payment_method in ONLINE_METHODS:
                 label_map = {
@@ -730,7 +752,6 @@ def checkout():
             now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
             order_id = f"NV-{datetime.now().strftime('%m%d')}-{secrets.token_hex(2).upper()}"
 
-            # Atomic stock decrement before creating order record
             for item in cart["items"]:
                 cur = conn.execute(
                     "UPDATE products SET stock = stock - ? WHERE id = ? AND stock >= ?",
