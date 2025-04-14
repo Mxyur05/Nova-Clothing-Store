@@ -6,7 +6,7 @@ const INFO_PAGES = {
       <ul style="margin:12px 0 0 18px;font-size:0.92rem;display:grid;gap:6px;">
         <li><strong>Free Shipping:</strong> Orders with net value of ₹1,999 or more (after promo discounts).</li>
         <li><strong>Standard Fee:</strong> Flat ₹99 below ₹1,999.</li>
-        <li><strong>Order Cap:</strong> Maximum 4 items per user bag/order to keep Cash on Delivery inventory reliable and reduce fake bulk orders.</li>
+        <li><strong>Fair-Use Cap:</strong> Maximum 4 units per product per user so every drop stays available for more shoppers.</li>
         <li><strong>Account Required:</strong> Sign in or register before checkout so receipts and limits tie to your account.</li>
       </ul>`
   },
@@ -45,18 +45,27 @@ const state = {
   section: "All",
   search: "",
   sort: "featured",
-  maxPrice: 3800,
-  priceMaxBound: 3800,
-  maxItems: 4,
+  maxPrice: 3000,
+  priceMaxBound: 3000,
+  maxPerProduct: 4,
   user: null,
   allProducts: [],
   products: [],
   sectionsMeta: [],
-  cart: { items: [], count: 0, max_items: 4, subtotal: 0, discount: 0, shipping: 0, total: 0, free_ship_threshold: 1999 },
+  cart: {
+    items: [],
+    count: 0,
+    max_per_product: 4,
+    product_totals: {},
+    subtotal: 0,
+    discount: 0,
+    shipping: 0,
+    total: 0,
+    free_ship_threshold: 1999,
+  },
   wishIds: [],
   wishItems: [],
   selectedColors: {},
-  justAdded: {},
 };
 
 let toastTimer = null;
@@ -77,7 +86,7 @@ function showToast(msg) {
   el.textContent = msg;
   el.classList.remove("hidden");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.add("hidden"), 2600);
+  toastTimer = setTimeout(() => el.classList.add("hidden"), 2500);
 }
 
 async function api(url, opts = {}) {
@@ -102,55 +111,170 @@ function openLayer(id) {
   document.getElementById(id).classList.remove("hidden");
 }
 
-function getProductQtyInCart(productId) {
-  return state.cart.items
-    .filter(it => it.product_id === productId)
-    .reduce((sum, it) => sum + Number(it.qty || 0), 0);
-}
-
 function getProductById(id) {
   return state.products.find(p => p.id === id) || state.allProducts.find(p => p.id === id);
 }
 
-function getAddButtonSpec(product) {
-  if (!product || product.stock <= 0) {
-    return { text: "Out of Stock", cls: "limit-hit", disabled: true };
-  }
-  const qty = getProductQtyInCart(product.id);
-  const full = state.cart.count >= state.maxItems;
-  if (state.justAdded[product.id]) {
-    return { text: `✓ Added (${qty})`, cls: "just-added", disabled: false };
-  }
-  if (full) {
-    return qty > 0
-      ? { text: `In Bag (${qty}) · Limit ${state.maxItems}/${state.maxItems}`, cls: "in-bag limit-hit", disabled: true }
-      : { text: `Bag Full (${state.maxItems}/${state.maxItems})`, cls: "limit-hit", disabled: true };
-  }
-  if (qty > 0) {
-    return { text: `In Bag (${qty}) · + Add`, cls: "in-bag", disabled: false };
-  }
-  return { text: "Add to Bag", cls: "", disabled: false };
+function getProductCartItems(productId) {
+  return state.cart.items.filter(it => it.product_id === productId);
 }
 
-function syncAddButtons() {
-  document.querySelectorAll("[data-add]").forEach(btn => {
-    const p = getProductById(btn.dataset.add);
-    if (!p) return;
-    const spec = getAddButtonSpec(p);
-    btn.textContent = spec.text;
-    btn.disabled = spec.disabled;
-    btn.className = `card-add ${spec.cls}`.trim();
-  });
-  const qvBtn = document.getElementById("qvAddBtn");
-  if (qvBtn && qvBtn.dataset.pid) {
-    const p = getProductById(qvBtn.dataset.pid);
-    if (p) {
-      const spec = getAddButtonSpec(p);
-      qvBtn.textContent = spec.disabled ? spec.text : `${spec.text} — ${inr(p.price)}`;
-      qvBtn.disabled = spec.disabled;
-      qvBtn.className = `cta-btn full ${spec.cls}`.trim();
-    }
+function getProductQtyInCart(productId) {
+  if (state.cart.product_totals && typeof state.cart.product_totals[productId] === "number") {
+    return state.cart.product_totals[productId];
   }
+  return getProductCartItems(productId).reduce((sum, it) => sum + Number(it.qty || 0), 0);
+}
+
+function getPreferredCartItem(product) {
+  const lines = getProductCartItems(product.id);
+  if (!lines.length) return null;
+  const activeColor = state.selectedColors[product.id] || product.colors[0];
+  const defaultSize = product.sizes.includes("M") ? "M" : product.sizes[0];
+  return (
+    lines.find(it => it.color === activeColor && it.size === defaultSize) ||
+    lines.find(it => it.color === activeColor) ||
+    lines[0]
+  );
+}
+
+function cardActionInnerHTML(p) {
+  if (!p || p.stock <= 0) {
+    return `<button type="button" class="card-add limit-hit" disabled>Out of Stock</button>`;
+  }
+  const qty = getProductQtyInCart(p.id);
+  if (qty <= 0) {
+    return `<button type="button" class="card-add" data-add="${esc(p.id)}">Add to Bag</button>`;
+  }
+  const atCap = qty >= state.maxPerProduct || qty >= p.stock;
+  const capTitle = qty >= state.maxPerProduct
+    ? `Max ${state.maxPerProduct} units per product`
+    : `Only ${p.stock} left in stock`;
+  return `
+    <div class="card-qty-bar">
+      <div class="card-stepper" role="group" aria-label="Quantity for ${esc(p.name)}">
+        <button type="button" class="qty-step" data-card-dec="${esc(p.id)}" aria-label="Decrease quantity">−</button>
+        <span class="qty-val" aria-live="polite">${qty}</span>
+        <button type="button" class="qty-step" data-card-inc="${esc(p.id)}" ${atCap ? `disabled title="${esc(capTitle)}"` : ""} aria-label="Increase quantity">+</button>
+      </div>
+      <button type="button" class="card-remove-btn" data-card-rm="${esc(p.id)}" aria-label="Remove ${esc(p.name)}">Remove</button>
+    </div>
+    ${qty >= state.maxPerProduct ? `<div class="cap-note">Max ${state.maxPerProduct}/product reached</div>` : ""}`;
+}
+
+function setSlotBusy(productId, busy) {
+  document.querySelectorAll(`.card-action[data-action-for="${productId}"] button`).forEach(b => {
+    if (busy) b.disabled = true;
+  });
+}
+
+function bindCardActionSlot(slot) {
+  slot.addEventListener("click", e => e.stopPropagation());
+
+  const addBtn = slot.querySelector("[data-add]");
+  if (addBtn) {
+    addBtn.addEventListener("click", async e => {
+      e.stopPropagation();
+      const p = getProductById(addBtn.dataset.add);
+      if (!p) return;
+      setSlotBusy(p.id, true);
+      addBtn.textContent = "Adding...";
+      const ok = await addCartItem(
+        p.id,
+        p.sizes.includes("M") ? "M" : p.sizes[0],
+        state.selectedColors[p.id] || p.colors[0],
+        1
+      );
+      if (!ok) syncProductControls();
+    });
+  }
+
+  const decBtn = slot.querySelector("[data-card-dec]");
+  if (decBtn) {
+    decBtn.addEventListener("click", async e => {
+      e.stopPropagation();
+      const p = getProductById(decBtn.dataset.cardDec);
+      if (!p) return;
+      const target = getPreferredCartItem(p);
+      if (!target) return;
+      setSlotBusy(p.id, true);
+      const { ok, data } = await api(`/api/cart/${target.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ delta: -1 }),
+      });
+      if (ok) {
+        state.cart = data;
+        renderCartUI();
+      } else {
+        showToast(data.message || "Could not update quantity.");
+        syncProductControls();
+      }
+    });
+  }
+
+  const incBtn = slot.querySelector("[data-card-inc]");
+  if (incBtn) {
+    incBtn.addEventListener("click", async e => {
+      e.stopPropagation();
+      const p = getProductById(incBtn.dataset.cardInc);
+      if (!p) return;
+      if (getProductQtyInCart(p.id) >= state.maxPerProduct) {
+        showToast(`Limit reached: max ${state.maxPerProduct} units of ${p.name} per user.`);
+        return;
+      }
+      setSlotBusy(p.id, true);
+      const target = getPreferredCartItem(p);
+      if (target) {
+        const { ok, data } = await api(`/api/cart/${target.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ delta: 1 }),
+        });
+        if (ok) {
+          state.cart = data;
+          renderCartUI();
+        } else {
+          showToast(data.message || `Max ${state.maxPerProduct} units per product.`);
+          syncProductControls();
+        }
+      } else {
+        await addCartItem(
+          p.id,
+          p.sizes.includes("M") ? "M" : p.sizes[0],
+          state.selectedColors[p.id] || p.colors[0],
+          1
+        );
+      }
+    });
+  }
+
+  const rmBtn = slot.querySelector("[data-card-rm]");
+  if (rmBtn) {
+    rmBtn.addEventListener("click", async e => {
+      e.stopPropagation();
+      const pid = rmBtn.dataset.cardRm;
+      setSlotBusy(pid, true);
+      const { ok, data } = await api(`/api/cart/product/${encodeURIComponent(pid)}`, {
+        method: "DELETE",
+      });
+      if (ok) {
+        state.cart = data;
+        renderCartUI();
+        showToast(data.message || "Removed from bag.");
+      } else {
+        showToast(data.message || "Could not remove item.");
+        syncProductControls();
+      }
+    });
+  }
+}
+
+function syncProductControls() {
+  document.querySelectorAll(".card-action[data-action-for]").forEach(slot => {
+    const p = getProductById(slot.dataset.actionFor);
+    if (!p) return;
+    slot.innerHTML = cardActionInnerHTML(p);
+    bindCardActionSlot(slot);
+  });
 }
 
 function renderSectionTiles() {
@@ -191,7 +315,6 @@ function renderCategoryPills() {
 function cardHTML(p) {
   const activeColor = state.selectedColors[p.id] || p.colors[0];
   const saved = state.wishIds.includes(p.id);
-  const spec = getAddButtonSpec(p);
   return `
     <article class="card" data-id="${esc(p.id)}">
       <div class="card-media">
@@ -207,7 +330,7 @@ function cardHTML(p) {
           ${p.colors.map(c => `<button type="button" class="swatch ${c === activeColor ? "active" : ""}" style="background:${esc(c)}" data-swatch="${esc(p.id)}" data-color="${esc(c)}" aria-label="Color ${esc(c)}"></button>`).join("")}
         </div>
         <div class="price-row"><span class="price">${inr(p.price)}</span><span class="mrp">${inr(p.mrp)}</span></div>
-        <button type="button" class="card-add ${spec.cls}" data-add="${esc(p.id)}" ${spec.disabled ? "disabled" : ""}>${esc(spec.text)}</button>
+        <div class="card-action" data-action-for="${esc(p.id)}">${cardActionInnerHTML(p)}</div>
       </div>
     </article>`;
 }
@@ -241,34 +364,7 @@ function bindCardEvents(root) {
       renderSalePicks();
     });
   });
-  root.querySelectorAll("[data-add]").forEach(btn => {
-    btn.addEventListener("click", async e => {
-      e.stopPropagation();
-      const p = getProductById(btn.dataset.add);
-      if (!p) return;
-      if (state.cart.count >= state.maxItems) {
-        showToast(`Limit reached: max ${state.maxItems} items allowed per order.`);
-        return;
-      }
-      btn.disabled = true;
-      btn.textContent = "Adding...";
-      const added = await addCartItem(
-        p.id,
-        p.sizes.includes("M") ? "M" : p.sizes[0],
-        state.selectedColors[p.id] || p.colors[0]
-      );
-      if (added) {
-        state.justAdded[p.id] = true;
-        syncAddButtons();
-        setTimeout(() => {
-          delete state.justAdded[p.id];
-          syncAddButtons();
-        }, 900);
-      } else {
-        syncAddButtons();
-      }
-    });
-  });
+  root.querySelectorAll(".card-action[data-action-for]").forEach(slot => bindCardActionSlot(slot));
 }
 
 function renderCatalog() {
@@ -293,7 +389,7 @@ function renderCatalog() {
       return `
         <div class="shelf">
           <div class="shelf-header">
-            <h3>${sec}</h3>
+            <h3>${sec} (${items.length})</h3>
             <button type="button" class="link-reset" data-jump="${sec}">View ${sec} only →</button>
           </div>
           <div class="product-grid">${items.map(cardHTML).join("")}</div>
@@ -359,16 +455,15 @@ async function addCartItem(productId, size, color, qty = 1) {
   }
   state.cart = data;
   renderCartUI();
-  syncAddButtons();
   showToast(data.message || "Added to bag.");
   return true;
 }
 
 function renderCartUI() {
   const c = state.cart;
-  state.maxItems = c.max_items || state.maxItems || 4;
+  state.maxPerProduct = c.max_per_product || state.maxPerProduct || 4;
   document.getElementById("cartBadge").textContent = c.count;
-  document.getElementById("bagLimitLabel").textContent = `${c.count}/${state.maxItems}`;
+  document.getElementById("bagCountPill").textContent = `${c.count} item${c.count === 1 ? "" : "s"}`;
   document.getElementById("cartSubtotal").textContent = inr(c.subtotal);
   document.getElementById("cartShipping").textContent = c.shipping === 0 ? "FREE" : inr(c.shipping);
   document.getElementById("cartTotal").textContent = inr(c.total);
@@ -389,12 +484,8 @@ function renderCartUI() {
   const net = Math.max(0, c.subtotal - c.discount);
   const pct = Math.min(100, Math.round((net / c.free_ship_threshold) * 100));
   const rem = Math.max(0, c.free_ship_threshold - net);
-  const limitNote = c.count >= state.maxItems
-    ? `<strong>Bag limit reached (${c.count}/${state.maxItems} items).</strong>`
-    : `Limit: ${c.count} of ${state.maxItems} items used`;
-
   document.getElementById("shipBarWrap").innerHTML = `
-    <div>${rem === 0 && c.count > 0 ? "<strong>Free shipping unlocked!</strong>" : `Add <strong>${inr(rem)}</strong> more for free shipping`} · <span class="muted">${limitNote}</span></div>
+    <div>${rem === 0 && c.count > 0 ? "<strong>Free shipping unlocked!</strong>" : `Add <strong>${inr(rem)}</strong> more for free shipping`} · <span class="muted">Max ${state.maxPerProduct}/product</span></div>
     <div class="ship-track"><div class="ship-fill" style="width:${pct}%"></div></div>`;
 
   const checkoutBtn = document.getElementById("checkoutBtn");
@@ -402,26 +493,30 @@ function renderCartUI() {
 
   const body = document.getElementById("cartItems");
   if (!c.items.length) {
-    body.innerHTML = `<p class="muted">Your bag is empty. Pick up to ${state.maxItems} items from Men, Women, Unisex, or Accessories.</p>`;
-    syncAddButtons();
+    body.innerHTML = `<p class="muted">Your bag is empty. Add up to ${state.maxPerProduct} units per product across any section.</p>`;
+    syncProductControls();
     return;
   }
-  const atCap = c.count >= state.maxItems;
-  body.innerHTML = c.items.map(it => `
-    <div class="line-item">
-      <div class="line-thumb">${renderGarmentSVG(it.type, it.color, it.name)}</div>
-      <div>
-        <div class="card-title">${esc(it.name)}</div>
-        <div class="card-meta">Size ${esc(it.size)} · ${inr(it.price)} each</div>
-        <div class="qty-row">
-          <button type="button" class="qty-btn" data-dec="${it.id}" aria-label="Decrease quantity">-</button>
-          <strong>${it.qty}</strong>
-          <button type="button" class="qty-btn" data-inc="${it.id}" ${atCap ? `disabled title="Max ${state.maxItems} items per order"` : ""} aria-label="Increase quantity">+</button>
-          <span class="muted">${inr(it.line_total)}</span>
-          <button type="button" class="remove-link" data-rm="${it.id}">Remove</button>
+
+  body.innerHTML = c.items.map(it => {
+    const prodTotal = Number(it.product_total_qty || getProductQtyInCart(it.product_id));
+    const atCap = prodTotal >= state.maxPerProduct || it.qty >= it.stock;
+    return `
+      <div class="line-item">
+        <div class="line-thumb">${renderGarmentSVG(it.type, it.color, it.name)}</div>
+        <div>
+          <div class="card-title">${esc(it.name)}</div>
+          <div class="card-meta">Size ${esc(it.size)} · ${inr(it.price)} · ${prodTotal}/${state.maxPerProduct} of item</div>
+          <div class="qty-row">
+            <button type="button" class="qty-btn" data-dec="${it.id}" aria-label="Decrease quantity">−</button>
+            <strong>${it.qty}</strong>
+            <button type="button" class="qty-btn" data-inc="${it.id}" ${atCap ? `disabled title="Max ${state.maxPerProduct} units per product"` : ""} aria-label="Increase quantity">+</button>
+            <span class="muted">${inr(it.line_total)}</span>
+            <button type="button" class="remove-link" data-rm="${it.id}">Remove</button>
+          </div>
         </div>
-      </div>
-    </div>`).join("");
+      </div>`;
+  }).join("");
 
   body.querySelectorAll("[data-dec]").forEach(b => b.addEventListener("click", async () => {
     const { ok, data } = await api(`/api/cart/${b.dataset.dec}`, { method: "PATCH", body: JSON.stringify({ delta: -1 }) });
@@ -431,14 +526,15 @@ function renderCartUI() {
   body.querySelectorAll("[data-inc]").forEach(b => b.addEventListener("click", async () => {
     const { ok, data } = await api(`/api/cart/${b.dataset.inc}`, { method: "PATCH", body: JSON.stringify({ delta: 1 }) });
     if (ok) { state.cart = data; renderCartUI(); }
-    else showToast(data.message || `Max ${state.maxItems} items allowed.`);
+    else showToast(data.message || `Max ${state.maxPerProduct} units per product.`);
   }));
   body.querySelectorAll("[data-rm]").forEach(b => b.addEventListener("click", async () => {
     const { ok, data } = await api(`/api/cart/${b.dataset.rm}`, { method: "DELETE" });
     if (ok) { state.cart = data; renderCartUI(); }
   }));
 
-  syncAddButtons();
+  syncProductControls();
+  renderWishlistUI();
 }
 
 function renderWishlistUI() {
@@ -448,19 +544,21 @@ function renderWishlistUI() {
     body.innerHTML = `<p class="muted">No saved items yet. Tap ♥ on any item card.</p>`;
     return;
   }
-  const atCap = state.cart.count >= state.maxItems;
-  body.innerHTML = state.wishItems.map(p => `
-    <div class="line-item">
-      <div class="line-thumb">${renderGarmentSVG(p.type, state.selectedColors[p.id] || p.colors[0], p.name)}</div>
-      <div>
-        <div class="card-title">${esc(p.name)}</div>
-        <div class="card-meta">${esc(p.section)} · ${inr(p.price)}</div>
-        <div class="qty-row">
-          <button type="button" class="ghost-btn" style="padding:5px 12px;font-size:0.8rem;" data-move="${esc(p.id)}" ${atCap ? "disabled" : ""}>${atCap ? `Bag Full (${state.maxItems}/${state.maxItems})` : "Move to Bag"}</button>
-          <button type="button" class="remove-link" data-unwish="${esc(p.id)}">Remove</button>
+  body.innerHTML = state.wishItems.map(p => {
+    const atCap = getProductQtyInCart(p.id) >= state.maxPerProduct;
+    return `
+      <div class="line-item">
+        <div class="line-thumb">${renderGarmentSVG(p.type, state.selectedColors[p.id] || p.colors[0], p.name)}</div>
+        <div>
+          <div class="card-title">${esc(p.name)}</div>
+          <div class="card-meta">${esc(p.section)} · ${inr(p.price)}</div>
+          <div class="qty-row">
+            <button type="button" class="ghost-btn" style="padding:5px 12px;font-size:0.8rem;" data-move="${esc(p.id)}" ${atCap ? "disabled" : ""}>${atCap ? `Max ${state.maxPerProduct}/item` : "Move to Bag"}</button>
+            <button type="button" class="remove-link" data-unwish="${esc(p.id)}">Remove</button>
+          </div>
         </div>
-      </div>
-    </div>`).join("");
+      </div>`;
+  }).join("");
 
   body.querySelectorAll("[data-move]").forEach(b => b.addEventListener("click", async () => {
     const p = state.wishItems.find(x => x.id === b.dataset.move);
@@ -486,7 +584,41 @@ async function openQuickView(id) {
   const body = document.getElementById("quickBody");
 
   function paint() {
-    const spec = getAddButtonSpec(p);
+    const totalProdQty = getProductQtyInCart(p.id);
+    const matchedLine = state.cart.items.find(
+      it => it.product_id === p.id && it.size === chosenSize && it.color === chosenColor
+    );
+    const atCap = totalProdQty >= state.maxPerProduct || (matchedLine && matchedLine.qty >= p.stock);
+
+    let actionHTML = "";
+    if (p.stock <= 0) {
+      actionHTML = `<button type="button" class="cta-btn full" disabled>Out of Stock</button>`;
+    } else if (matchedLine) {
+      actionHTML = `
+        <div class="qv-action-row">
+          <div class="card-qty-bar">
+            <div class="card-stepper">
+              <button type="button" class="qty-step" id="qvDecBtn" aria-label="Decrease">−</button>
+              <span class="qty-val">${matchedLine.qty}</span>
+              <button type="button" class="qty-step" id="qvIncBtn" ${atCap ? "disabled" : ""} aria-label="Increase">+</button>
+            </div>
+            <button type="button" class="card-remove-btn" id="qvRmBtn">Remove</button>
+          </div>
+          <span class="muted" style="font-size:0.8rem;">${totalProdQty}/${state.maxPerProduct} units of this product in bag (across all sizes/colors)</span>
+        </div>`;
+    } else if (totalProdQty >= state.maxPerProduct) {
+      actionHTML = `
+        <div class="qv-action-row">
+          <button type="button" class="cta-btn full" disabled>Limit Reached (${state.maxPerProduct}/${state.maxPerProduct} for this product)</button>
+        </div>`;
+    } else {
+      actionHTML = `
+        <div class="qv-action-row">
+          <button id="qvAddBtn" type="button" class="cta-btn full">Add to Bag — ${inr(p.price)}</button>
+          ${totalProdQty > 0 ? `<span class="muted" style="font-size:0.8rem;">${totalProdQty}/${state.maxPerProduct} of this product already in bag</span>` : ""}
+        </div>`;
+    }
+
     body.innerHTML = `
       <div class="qv-grid">
         <div class="qv-art">${renderGarmentSVG(p.type, chosenColor, p.name)}</div>
@@ -494,7 +626,7 @@ async function openQuickView(id) {
           <p class="eyebrow">${esc(p.section)}</p>
           <h2>${esc(p.name)}</h2>
           <p class="muted" style="margin:6px 0 8px;">${esc(p.fabric)} · ★ ${p.rating} · ${p.stock} in stock</p>
-          <p style="font-size:0.93rem;margin-bottom:12px;">${esc(p.description)}</p>
+          <p style="font-size:0.92rem;margin-bottom:12px;">${esc(p.description)}</p>
           <div class="price-row" style="margin-bottom:12px;">
             <span class="price" style="font-size:1.35rem;">${inr(p.price)}</span>
             <span class="mrp">${inr(p.mrp)}</span>
@@ -508,19 +640,44 @@ async function openQuickView(id) {
           <div class="size-row">
             ${p.sizes.map(s => `<button type="button" class="size-btn ${s === chosenSize ? "active" : ""}" data-qs="${esc(s)}">${esc(s)}</button>`).join("")}
           </div>
-          <button id="qvAddBtn" data-pid="${esc(p.id)}" type="button" class="cta-btn full ${spec.cls}" ${spec.disabled ? "disabled" : ""}>${spec.disabled ? esc(spec.text) : `${esc(spec.text)} — ${inr(p.price)}`}</button>
+          ${actionHTML}
         </div>
       </div>`;
+
     body.querySelectorAll("[data-qc]").forEach(el => el.addEventListener("click", () => { chosenColor = el.dataset.qc; paint(); }));
     body.querySelectorAll("[data-qs]").forEach(el => el.addEventListener("click", () => { chosenSize = el.dataset.qs; paint(); }));
-    document.getElementById("qvAddBtn").addEventListener("click", async () => {
-      state.selectedColors[p.id] = chosenColor;
-      const added = await addCartItem(p.id, chosenSize, chosenColor, 1);
-      if (added) {
-        paint();
-        setTimeout(closeAll, 350);
-      }
-    });
+
+    const addBtn = document.getElementById("qvAddBtn");
+    if (addBtn) {
+      addBtn.addEventListener("click", async () => {
+        state.selectedColors[p.id] = chosenColor;
+        const added = await addCartItem(p.id, chosenSize, chosenColor, 1);
+        if (added) paint();
+      });
+    }
+    const decBtn = document.getElementById("qvDecBtn");
+    if (decBtn && matchedLine) {
+      decBtn.addEventListener("click", async () => {
+        const { ok, data } = await api(`/api/cart/${matchedLine.id}`, { method: "PATCH", body: JSON.stringify({ delta: -1 }) });
+        if (ok) { state.cart = data; renderCartUI(); paint(); }
+        else showToast(data.message || "Could not update quantity.");
+      });
+    }
+    const incBtn = document.getElementById("qvIncBtn");
+    if (incBtn && matchedLine) {
+      incBtn.addEventListener("click", async () => {
+        const { ok, data } = await api(`/api/cart/${matchedLine.id}`, { method: "PATCH", body: JSON.stringify({ delta: 1 }) });
+        if (ok) { state.cart = data; renderCartUI(); paint(); }
+        else showToast(data.message || `Max ${state.maxPerProduct} units per product.`);
+      });
+    }
+    const rmBtn = document.getElementById("qvRmBtn");
+    if (rmBtn && matchedLine) {
+      rmBtn.addEventListener("click", async () => {
+        const { ok, data } = await api(`/api/cart/${matchedLine.id}`, { method: "DELETE" });
+        if (ok) { state.cart = data; renderCartUI(); showToast("Removed from bag."); paint(); }
+      });
+    }
   }
   paint();
   openLayer("quickModal");
@@ -552,7 +709,7 @@ function openCheckout() {
   if (!pEl.value && state.user.phone) pEl.value = state.user.phone;
 
   document.getElementById("checkoutSummary").innerHTML =
-    `<strong>${state.cart.count}/${state.maxItems} item(s)</strong> · Subtotal ${inr(state.cart.subtotal)}` +
+    `<strong>${state.cart.count} item(s)</strong> · Subtotal ${inr(state.cart.subtotal)}` +
     (state.cart.discount ? ` · Discount -${inr(state.cart.discount)}` : "") +
     ` · Shipping ${state.cart.shipping === 0 ? "FREE" : inr(state.cart.shipping)}` +
     `<br/><strong>Total Payable: ${inr(state.cart.total)}</strong>`;
@@ -668,7 +825,7 @@ async function openOrders() {
     document.getElementById("orderBadge").textContent = data.orders.length;
     listEl.innerHTML = data.orders.map(o => `
       <div class="order-card">
-        <div style="display:flex;justify-content:space-between;"><strong>${esc(o.order_id)}</strong><span>${esc(o.created_at)}</span></div>
+        <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;"><strong>${esc(o.order_id)}</strong><span>${esc(o.created_at)}</span></div>
         <div class="muted" style="margin:3px 0 8px;">${esc(o.payment_method)} · ${esc(o.payment_status)} · ${esc(o.status)}</div>
         ${o.items.map(it => `<div>${esc(it.product_name)} (${esc(it.size)}) × ${it.qty}</div>`).join("")}
         <div style="margin-top:8px;"><strong>${inr(o.total)}</strong> — ${esc(o.city)} (${esc(o.pincode)})</div>
@@ -697,7 +854,7 @@ async function init() {
 
   if (meRes.ok) {
     state.user = meRes.data.user;
-    state.maxItems = meRes.data.max_items || 4;
+    state.maxPerProduct = meRes.data.max_per_product || 4;
   }
 
   if (healthRes.ok) {
@@ -727,7 +884,7 @@ async function init() {
   }
   if (cartRes.ok) {
     state.cart = cartRes.data;
-    state.maxItems = cartRes.data.max_items || state.maxItems;
+    state.maxPerProduct = cartRes.data.max_per_product || state.maxPerProduct;
     if (cartRes.data.notice) showToast(cartRes.data.notice);
   }
   if (wishRes.ok) { state.wishIds = wishRes.data.ids; state.wishItems = wishRes.data.items; }
@@ -738,7 +895,6 @@ async function init() {
   renderCatalog();
   renderSalePicks();
   renderCartUI();
-  renderWishlistUI();
 
   document.getElementById("searchInput").addEventListener("input", e => {
     clearTimeout(searchTimer);
@@ -782,9 +938,7 @@ async function init() {
   document.querySelectorAll("[data-copy]").forEach(btn => {
     btn.addEventListener("click", async () => {
       const code = btn.dataset.copy;
-      try {
-        await navigator.clipboard.writeText(code);
-      } catch (_) {}
+      try { await navigator.clipboard.writeText(code); } catch (_) {}
       document.getElementById("promoInput").value = code;
       showToast(`Copied ${code} — ready in your bag!`);
     });
@@ -846,7 +1000,6 @@ async function init() {
   });
   document.addEventListener("keydown", e => { if (e.key === "Escape") closeAll(); });
 
-  // Resume checkout seamlessly after login/register redirect (?checkout=1)
   const params = new URLSearchParams(window.location.search);
   if (params.get("checkout") === "1") {
     window.history.replaceState({}, "", window.location.pathname);

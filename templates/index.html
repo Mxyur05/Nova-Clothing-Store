@@ -2,21 +2,22 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#111214" />
   <title>Nova: Clothing Store</title>
   <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='img/favicon.svg') }}" />
   <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css') }}" />
 </head>
 <body>
   <div class="ticker">
-    Free shipping above ₹1,999 · Max <strong>{{ max_items }} items/order</strong> · Codes: <strong>NOVA10</strong> (10% off) · <strong>FIRST200</strong> (₹200 off ₹1,499+) · <span id="tickerStatus">Checking payment status...</span>
+    Free shipping ₹1,999+ · Max <strong>{{ max_per_product }} per product</strong> · Codes: <strong>NOVA10</strong> · <strong>FIRST200</strong> · <span id="tickerStatus">Checking payment status...</span>
   </div>
 
   <header class="header">
     <div class="container nav-wrap">
       <a href="#top" class="brand">NOVA<span>.</span></a>
       <div class="search-box">
-        <input id="searchInput" type="search" placeholder="Search hoodies, linen shirts, chinos, totes..." aria-label="Search products" />
+        <input id="searchInput" type="search" placeholder="Search hoodies, oxford shirts, blazers, totes..." aria-label="Search products" />
       </div>
       <nav class="nav-actions">
         <button id="ordersOpenBtn" class="icon-btn" type="button">Orders <span id="orderBadge" class="badge">0</span></button>
@@ -38,9 +39,9 @@
     <section class="hero">
       <div class="container hero-grid">
         <div>
-          <p class="eyebrow">SS25 Collection · Full-Stack Storefront</p>
+          <p class="eyebrow">SS25 Collection · 28 Essential Drops</p>
           <h1>Clean silhouettes built for daily wear.</h1>
-          <p class="hero-copy">Heavyweight cottons, breathable linens, and utility essentials backed by Flask + SQLite with hashed auth, server-validated promos, a 4-item fair-use bag cap, and resilient COD checkout.</p>
+          <p class="hero-copy">Heavyweight cottons, breathable linens, and utility essentials backed by Flask + SQLite with hashed auth, server-validated promos, max {{ max_per_product }} units per product per user, and resilient COD checkout.</p>
           <div class="hero-cta-row">
             <a href="#sections" class="cta-btn">Browse Sections</a>
             <a href="#sale" class="ghost-btn link-btn">End of Season Sale</a>
@@ -63,8 +64,8 @@
         <div id="categoryPills" class="pills" role="tablist" aria-label="Sections"></div>
         <div class="toolbar-right">
           <label class="price-filter" for="maxPriceRange">
-            <span>Max Price: <strong id="maxPriceLabel">₹3,800</strong></span>
-            <input id="maxPriceRange" type="range" min="500" max="3800" step="100" value="3800" />
+            <span>Max Price: <strong id="maxPriceLabel">₹3,000</strong></span>
+            <input id="maxPriceRange" type="range" min="500" max="3000" step="100" value="3000" />
           </label>
           <select id="sortSelect" aria-label="Sort products">
             <option value="featured">Sort: Featured (By Section)</option>
@@ -88,8 +89,8 @@
         <div class="sale-banner">
           <div>
             <p class="sale-eyebrow">Season Clearance · Live Offers</p>
-            <h2>Up to 36% off essential drops.</h2>
-            <p class="sale-copy">Stack a verified promo code at checkout. To prevent bulk COD abuse, every order is capped at <strong>{{ max_items }} items per user</strong> and requires a quick sign-in before placing the order.</p>
+            <h2>Up to 37% off essential drops.</h2>
+            <p class="sale-copy">Stack a verified promo code at checkout. To prevent bulk COD hoarding, every user can add up to <strong>{{ max_per_product }} units per product</strong> across as many styles as they like.</p>
           </div>
           <div class="promo-cards">
             <div class="promo-card">
@@ -117,12 +118,12 @@
 
         <div class="trust-strip">
           <div class="trust-item">
-            <strong>240–360 GSM Fabrics</strong>
+            <strong>240–380 GSM Fabrics</strong>
             <span>Heavyweight cottons, brushed fleece &amp; breathable linen weaves</span>
           </div>
           <div class="trust-item">
-            <strong>Verified COD Cap</strong>
-            <span>Max {{ max_items }} items per user order to prevent fake bulk bookings</span>
+            <strong>Fair-Use Cap (4/Item)</strong>
+            <span>Up to {{ max_per_product }} units per product per user to keep drops fair</span>
           </div>
           <div class="trust-item">
             <strong>Free Shipping ₹1,999+</strong>
@@ -150,7 +151,7 @@
       <div class="footer-col">
         <h4>Shop Sections</h4>
         <ul>
-          <li><button type="button" class="footer-link" data-footer-sec="All">All Apparel</button></li>
+          <li><button type="button" class="footer-link" data-footer-sec="All">All Apparel (28)</button></li>
           <li><button type="button" class="footer-link" data-footer-sec="Men">Men</button></li>
           <li><button type="button" class="footer-link" data-footer-sec="Women">Women</button></li>
           <li><button type="button" class="footer-link" data-footer-sec="Unisex">Unisex</button></li>
@@ -198,8 +199,8 @@
 
   <aside id="cartDrawer" class="drawer hidden" aria-label="Shopping Bag">
     <div class="drawer-head">
-      <h2>Your Bag <span id="bagLimitLabel" class="limit-head-pill">0/{{ max_items }}</span></h2>
-      <button class="close-btn" type="button" data-close="all">&times;</button>
+      <h2>Your Bag <span id="bagCountPill" class="limit-head-pill">0 items</span></h2>
+      <button class="close-btn" type="button" data-close="all" aria-label="Close bag">&times;</button>
     </div>
     <div id="shipBarWrap" class="ship-bar-wrap"></div>
     <div id="cartItems" class="drawer-body"></div>
@@ -222,24 +223,24 @@
   <aside id="wishDrawer" class="drawer hidden" aria-label="Saved Items">
     <div class="drawer-head">
       <h2>Saved Items</h2>
-      <button class="close-btn" type="button" data-close="all">&times;</button>
+      <button class="close-btn" type="button" data-close="all" aria-label="Close saved items">&times;</button>
     </div>
     <div id="wishItems" class="drawer-body"></div>
   </aside>
 
   <div id="quickModal" class="modal hidden" role="dialog" aria-modal="true">
-    <button class="close-btn modal-close" type="button" data-close="all">&times;</button>
+    <button class="close-btn modal-close" type="button" data-close="all" aria-label="Close">&times;</button>
     <div id="quickBody"></div>
   </div>
 
   <div id="checkoutModal" class="modal hidden" role="dialog" aria-modal="true">
-    <button class="close-btn modal-close" type="button" data-close="all">&times;</button>
+    <button class="close-btn modal-close" type="button" data-close="all" aria-label="Close">&times;</button>
 
     <div id="checkoutAuthGate" class="auth-gate hidden">
       <p class="eyebrow">Account Required</p>
       <h2>Please sign in to checkout</h2>
       <p class="muted" style="margin:8px 0 18px;">
-        Orders require a verified user session so we can track your receipt, enforce the {{ max_items }}-item per-user cap, and sync your bag safely. Your current bag items will move into your account automatically.
+        Orders require a verified user session so we can track your receipt, enforce the {{ max_per_product }}-per-product limit, and sync your bag safely. Your current bag items will move into your account automatically.
       </p>
       <div class="gate-actions">
         <a href="{{ url_for('login', next='/?checkout=1') }}" class="cta-btn">Sign In &amp; Checkout</a>
@@ -326,13 +327,13 @@
   </div>
 
   <div id="ordersModal" class="modal hidden" role="dialog" aria-modal="true">
-    <button class="close-btn modal-close" type="button" data-close="all">&times;</button>
+    <button class="close-btn modal-close" type="button" data-close="all" aria-label="Close">&times;</button>
     <h2>Order History</h2>
     <div id="ordersList" class="orders-list"></div>
   </div>
 
   <div id="infoModal" class="modal hidden" role="dialog" aria-modal="true">
-    <button class="close-btn modal-close" type="button" data-close="all">&times;</button>
+    <button class="close-btn modal-close" type="button" data-close="all" aria-label="Close">&times;</button>
     <div id="infoModalBody"></div>
   </div>
 
