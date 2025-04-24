@@ -48,6 +48,10 @@ FREE_SHIP_THRESHOLD = 1999
 SHIPPING_FEE = 99
 MAX_QTY_PER_PRODUCT = 4
 ONLINE_METHODS = {"UPI", "Card", "NetBanking", "Wallet"}
+VALID_ADDR_LABELS = {"Home", "Work", "Other"}
+VALID_SIZES = {"XS", "S", "M", "L", "XL", "XXL"}
+VALID_TICKET_TOPICS = {"Order Status", "Size Exchange", "Address Change", "Payment / COD", "Other"}
+DEMO_EMAIL = "demo@novastore.in"
 
 
 class OutOfStockError(Exception):
@@ -85,6 +89,13 @@ def get_current_user():
     }
 
 
+def require_auth_json():
+    uid = session.get("user_id")
+    if not uid:
+        return None, (jsonify({"ok": False, "code": "AUTH_REQUIRED", "message": "Please sign in first."}), 401)
+    return uid, None
+
+
 def get_owner_key():
     uid = session.get("user_id")
     if uid:
@@ -99,6 +110,59 @@ def safe_next_url(target):
     if target and target.startswith("/") and not target.startswith("//"):
         return target
     return url_for("index")
+
+
+def validate_address_fields(data):
+    label = str(data.get("label", "Home")).strip()
+    if label not in VALID_ADDR_LABELS:
+        label = "Home"
+    full_name = str(data.get("full_name") or data.get("name") or "").strip()
+    phone = str(data.get("phone", "")).strip()
+    pincode = str(data.get("pincode", "")).strip()
+    address = str(data.get("address", "")).strip()
+    city = str(data.get("city", "")).strip()
+    state = str(data.get("state", "")).strip()
+
+    if len(full_name) < 2:
+        return None, "Enter a valid full name."
+    if not re.fullmatch(r"[6-9]\d{9}", phone):
+        return None, "Enter a valid 10-digit Indian mobile number."
+    if not re.fullmatch(r"\d{6}", pincode):
+        return None, "Enter a valid 6-digit Indian pincode."
+    if len(address) < 6 or len(city) < 2 or len(state) < 2:
+        return None, "Please complete your full delivery address."
+
+    return {
+        "label": label,
+        "full_name": full_name,
+        "phone": phone,
+        "pincode": pincode,
+        "address": address,
+        "city": city,
+        "state": state,
+    }, None
+
+
+def get_user_settings_row(conn, user_id):
+    row = conn.execute(
+        "SELECT email_order_updates, drop_alerts, default_payment, preferred_size, updated_at FROM user_settings WHERE user_id = ?",
+        (user_id,),
+    ).fetchone()
+    if row:
+        return {
+            "email_order_updates": bool(row["email_order_updates"]),
+            "drop_alerts": bool(row["drop_alerts"]),
+            "default_payment": row["default_payment"],
+            "preferred_size": row["preferred_size"],
+            "updated_at": row["updated_at"],
+        }
+    return {
+        "email_order_updates": True,
+        "drop_alerts": True,
+        "default_payment": "COD",
+        "preferred_size": "M",
+        "updated_at": "",
+    }
 
 
 def get_product_qty_in_cart(conn, owner_key, product_id):
@@ -125,7 +189,6 @@ def merge_guest_into_user(conn, guest_sid, user_id):
             dropped += row["qty"]
             continue
 
-        # Enforce cap strictly per product per user
         user_prod_qty = get_product_qty_in_cart(conn, user_key, row["product_id"])
         remaining_for_product = max(0, MAX_QTY_PER_PRODUCT - user_prod_qty)
         if remaining_for_product <= 0:
@@ -280,6 +343,14 @@ def favicon():
 def index():
     get_owner_key()
     return render_template("index.html", user=get_current_user(), max_per_product=MAX_QTY_PER_PRODUCT)
+
+
+@app.route("/account")
+def account():
+    user = get_current_user()
+    if not user:
+        return redirect(url_for("login", next="/account"))
+    return render_template("account.html", user=user, max_per_product=MAX_QTY_PER_PRODUCT, demo_email=DEMO_EMAIL)
 
 
 @app.route("/login", methods=["GET", "POST"])
@@ -663,6 +734,15 @@ def toggle_wishlist():
     return jsonify({"ok": True, "saved": saved, "ids": [i["id"] for i in items], "items": items})
 
 
+@app.route("/api/wishlist/clear", methods=["POST"])
+def clear_wishlist():
+    owner = get_owner_key()
+    with get_conn() as conn:
+        conn.execute("DELETE FROM wishlist WHERE session_id = ?", (owner,))
+        conn.commit()
+    return jsonify({"ok": True, "ids": [], "items": [], "message": "Saved wishlist cleared."})
+
+
 @app.route("/api/newsletter", methods=["POST"])
 def subscribe_newsletter():
     data = request.get_json(silent=True) or {}
@@ -683,6 +763,310 @@ def subscribe_newsletter():
     return jsonify({"ok": True, "message": "Subscribed! Early drop alerts will hit your inbox."}), 201
 
 
+@app.route("/api/account/profile", methods=["GET"])
+def get_account_profile():
+    uid, err = require_auth_json()
+    if err:
+        return err
+    owner = get_owner_key()
+    with get_conn() as conn:
+        user_row = conn.execute(
+            "SELECT id, full_name, email, phone, created_at FROM users WHERE id = ?", (uid,)
+        ).fetchone()
+        if not user_row:
+            for k in ("user_id", "user_name", "user_email", "user_phone"):
+                session.pop(k, None)
+            return jsonify({"ok": False, "code": "AUTH_REQUIRED", "message": "Session expired."}), 401
+        orders_count = conn.execute(
+            "SELECT COUNT(*) AS c FROM orders WHERE user_id = ? OR session_id = ?", (uid, owner)
+        ).fetchone()["c"]
+        addresses_count = conn.execute(
+            "SELECT COUNT(*) AS c FROM addresses WHERE user_id = ?", (uid,)
+        ).fetchone()["c"]
+        tickets_count = conn.execute(
+            "SELECT COUNT(*) AS c FROM support_tickets WHERE user_id = ?", (uid,)
+        ).fetchone()["c"]
+        wishlist_count = conn.execute(
+            "SELECT COUNT(*) AS c FROM wishlist WHERE session_id = ?", (owner,)
+        ).fetchone()["c"]
+        settings = get_user_settings_row(conn, uid)
+    return jsonify({
+        "ok": True,
+        "profile": {
+            "id": user_row["id"],
+            "full_name": user_row["full_name"],
+            "email": user_row["email"],
+            "phone": user_row["phone"] or "",
+            "created_at": user_row["created_at"],
+            "is_demo": user_row["email"].lower() == DEMO_EMAIL,
+        },
+        "stats": {
+            "orders": orders_count,
+            "addresses": addresses_count,
+            "tickets": tickets_count,
+            "wishlist": wishlist_count,
+        },
+        "settings": settings,
+    })
+
+
+@app.route("/api/account/profile", methods=["PATCH"])
+def update_account_profile():
+    uid, err = require_auth_json()
+    if err:
+        return err
+    data = request.get_json(silent=True) or {}
+    full_name = str(data.get("full_name", "")).strip()
+    phone = str(data.get("phone", "")).strip()
+    if len(full_name) < 2:
+        return jsonify({"ok": False, "message": "Full name must be at least 2 characters."}), 400
+    if phone and not re.fullmatch(r"[6-9]\d{9}", phone):
+        return jsonify({"ok": False, "message": "Enter a valid 10-digit Indian mobile number (or leave blank)."}), 400
+    with get_conn() as conn:
+        conn.execute("UPDATE users SET full_name = ?, phone = ? WHERE id = ?", (full_name, phone, uid))
+        conn.commit()
+    session["user_name"] = full_name
+    session["user_phone"] = phone
+    return jsonify({
+        "ok": True,
+        "message": "Profile updated.",
+        "profile": {"full_name": full_name, "phone": phone, "first_name": full_name.split()[0]},
+    })
+
+
+@app.route("/api/account/settings", methods=["PATCH"])
+def update_account_settings():
+    uid, err = require_auth_json()
+    if err:
+        return err
+    data = request.get_json(silent=True) or {}
+    email_updates = 1 if data.get("email_order_updates", True) else 0
+    drop_alerts = 1 if data.get("drop_alerts", True) else 0
+    preferred_size = str(data.get("preferred_size", "M")).strip().upper()
+    if preferred_size not in VALID_SIZES:
+        preferred_size = "M"
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+    with get_conn() as conn:
+        conn.execute("""
+            INSERT INTO user_settings (user_id, email_order_updates, drop_alerts, default_payment, preferred_size, updated_at)
+            VALUES (?, ?, ?, 'COD', ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                email_order_updates = excluded.email_order_updates,
+                drop_alerts = excluded.drop_alerts,
+                default_payment = 'COD',
+                preferred_size = excluded.preferred_size,
+                updated_at = excluded.updated_at
+        """, (uid, email_updates, drop_alerts, preferred_size, now_str))
+        conn.commit()
+        settings = get_user_settings_row(conn, uid)
+    return jsonify({"ok": True, "message": "Preferences saved.", "settings": settings})
+
+
+@app.route("/api/account/password", methods=["POST"])
+def update_account_password():
+    uid, err = require_auth_json()
+    if err:
+        return err
+    data = request.get_json(silent=True) or {}
+    current_pw = str(data.get("current_password", ""))
+    new_pw = str(data.get("new_password", ""))
+    confirm_pw = str(data.get("confirm_password", ""))
+
+    with get_conn() as conn:
+        user_row = conn.execute("SELECT email, password_hash FROM users WHERE id = ?", (uid,)).fetchone()
+        if not user_row:
+            return jsonify({"ok": False, "message": "Account not found."}), 404
+        if user_row["email"].lower() == DEMO_EMAIL:
+            return jsonify({
+                "ok": False,
+                "message": "Password changes are disabled on the shared demo account. Register your own account to test this.",
+            }), 403
+        if not check_password_hash(user_row["password_hash"], current_pw):
+            return jsonify({"ok": False, "message": "Current password is incorrect."}), 400
+        if len(new_pw) < 6:
+            return jsonify({"ok": False, "message": "New password must be at least 6 characters."}), 400
+        if new_pw != confirm_pw:
+            return jsonify({"ok": False, "message": "New passwords do not match."}), 400
+        conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (generate_password_hash(new_pw), uid))
+        conn.commit()
+    return jsonify({"ok": True, "message": "Password updated successfully."})
+
+
+@app.route("/api/addresses", methods=["GET"])
+def list_addresses():
+    uid, err = require_auth_json()
+    if err:
+        return err
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM addresses WHERE user_id = ? ORDER BY is_default DESC, id DESC",
+            (uid,),
+        ).fetchall()
+    return jsonify({"ok": True, "addresses": [dict(r) for r in rows]})
+
+
+@app.route("/api/addresses", methods=["POST"])
+def create_address():
+    uid, err = require_auth_json()
+    if err:
+        return err
+    data = request.get_json(silent=True) or {}
+    cleaned, v_err = validate_address_fields(data)
+    if v_err:
+        return jsonify({"ok": False, "message": v_err}), 400
+
+    want_default = bool(data.get("is_default", False))
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+    with get_conn() as conn:
+        existing_count = conn.execute("SELECT COUNT(*) AS c FROM addresses WHERE user_id = ?", (uid,)).fetchone()["c"]
+        make_default = 1 if (want_default or existing_count == 0) else 0
+        if make_default:
+            conn.execute("UPDATE addresses SET is_default = 0 WHERE user_id = ?", (uid,))
+        conn.execute("""
+            INSERT INTO addresses (user_id, label, full_name, phone, pincode, address, city, state, is_default, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            uid, cleaned["label"], cleaned["full_name"], cleaned["phone"],
+            cleaned["pincode"], cleaned["address"], cleaned["city"], cleaned["state"],
+            make_default, now_str,
+        ))
+        conn.commit()
+        rows = conn.execute(
+            "SELECT * FROM addresses WHERE user_id = ? ORDER BY is_default DESC, id DESC", (uid,)
+        ).fetchall()
+    return jsonify({"ok": True, "message": "Address saved.", "addresses": [dict(r) for r in rows]}), 201
+
+
+@app.route("/api/addresses/<int:addr_id>", methods=["PATCH"])
+def update_address(addr_id):
+    uid, err = require_auth_json()
+    if err:
+        return err
+    data = request.get_json(silent=True) or {}
+    cleaned, v_err = validate_address_fields(data)
+    if v_err:
+        return jsonify({"ok": False, "message": v_err}), 400
+
+    with get_conn() as conn:
+        row = conn.execute("SELECT id, is_default FROM addresses WHERE id = ? AND user_id = ?", (addr_id, uid)).fetchone()
+        if not row:
+            return jsonify({"ok": False, "message": "Address not found."}), 404
+        make_default = 1 if (data.get("is_default") or row["is_default"] == 1) else 0
+        if make_default:
+            conn.execute("UPDATE addresses SET is_default = 0 WHERE user_id = ?", (uid,))
+        conn.execute("""
+            UPDATE addresses
+            SET label = ?, full_name = ?, phone = ?, pincode = ?, address = ?, city = ?, state = ?, is_default = ?
+            WHERE id = ? AND user_id = ?
+        """, (
+            cleaned["label"], cleaned["full_name"], cleaned["phone"],
+            cleaned["pincode"], cleaned["address"], cleaned["city"], cleaned["state"],
+            make_default, addr_id, uid,
+        ))
+        conn.commit()
+        rows = conn.execute(
+            "SELECT * FROM addresses WHERE user_id = ? ORDER BY is_default DESC, id DESC", (uid,)
+        ).fetchall()
+    return jsonify({"ok": True, "message": "Address updated.", "addresses": [dict(r) for r in rows]})
+
+
+@app.route("/api/addresses/<int:addr_id>/default", methods=["POST"])
+def set_default_address(addr_id):
+    uid, err = require_auth_json()
+    if err:
+        return err
+    with get_conn() as conn:
+        row = conn.execute("SELECT id FROM addresses WHERE id = ? AND user_id = ?", (addr_id, uid)).fetchone()
+        if not row:
+            return jsonify({"ok": False, "message": "Address not found."}), 404
+        conn.execute("UPDATE addresses SET is_default = 0 WHERE user_id = ?", (uid,))
+        conn.execute("UPDATE addresses SET is_default = 1 WHERE id = ? AND user_id = ?", (addr_id, uid))
+        conn.commit()
+        rows = conn.execute(
+            "SELECT * FROM addresses WHERE user_id = ? ORDER BY is_default DESC, id DESC", (uid,)
+        ).fetchall()
+    return jsonify({"ok": True, "message": "Default address updated.", "addresses": [dict(r) for r in rows]})
+
+
+@app.route("/api/addresses/<int:addr_id>", methods=["DELETE"])
+def delete_address(addr_id):
+    uid, err = require_auth_json()
+    if err:
+        return err
+    with get_conn() as conn:
+        row = conn.execute("SELECT id, is_default FROM addresses WHERE id = ? AND user_id = ?", (addr_id, uid)).fetchone()
+        if not row:
+            return jsonify({"ok": False, "message": "Address not found."}), 404
+        conn.execute("DELETE FROM addresses WHERE id = ? AND user_id = ?", (addr_id, uid))
+        if row["is_default"] == 1:
+            next_row = conn.execute(
+                "SELECT id FROM addresses WHERE user_id = ? ORDER BY id DESC LIMIT 1", (uid,)
+            ).fetchone()
+            if next_row:
+                conn.execute("UPDATE addresses SET is_default = 1 WHERE id = ?", (next_row["id"],))
+        conn.commit()
+        rows = conn.execute(
+            "SELECT * FROM addresses WHERE user_id = ? ORDER BY is_default DESC, id DESC", (uid,)
+        ).fetchall()
+    return jsonify({"ok": True, "message": "Address removed.", "addresses": [dict(r) for r in rows]})
+
+
+@app.route("/api/support/tickets", methods=["GET"])
+def list_support_tickets():
+    uid, err = require_auth_json()
+    if err:
+        return err
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT ticket_id, order_id, topic, message, status, created_at FROM support_tickets WHERE user_id = ? ORDER BY id DESC",
+            (uid,),
+        ).fetchall()
+    return jsonify({"ok": True, "tickets": [dict(r) for r in rows]})
+
+
+@app.route("/api/support/tickets", methods=["POST"])
+def create_support_ticket():
+    uid, err = require_auth_json()
+    if err:
+        return err
+    data = request.get_json(silent=True) or {}
+    topic = str(data.get("topic", "Order Status")).strip()
+    if topic not in VALID_TICKET_TOPICS:
+        topic = "Other"
+    order_id = str(data.get("order_id", "")).strip()
+    message = str(data.get("message", "")).strip()
+    if len(message) < 10:
+        return jsonify({"ok": False, "message": "Please describe your issue in at least 10 characters."}), 400
+
+    owner = get_owner_key()
+    ticket_id = f"SUP-{datetime.now().strftime('%m%d')}-{secrets.token_hex(2).upper()}"
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+
+    with get_conn() as conn:
+        if order_id:
+            valid_order = conn.execute(
+                "SELECT order_id FROM orders WHERE order_id = ? AND (user_id = ? OR session_id = ?)",
+                (order_id, uid, owner),
+            ).fetchone()
+            if not valid_order:
+                order_id = ""
+        conn.execute("""
+            INSERT INTO support_tickets (ticket_id, user_id, order_id, topic, message, status, created_at)
+            VALUES (?, ?, ?, ?, ?, 'Open', ?)
+        """, (ticket_id, uid, order_id, topic, message, now_str))
+        conn.commit()
+        rows = conn.execute(
+            "SELECT ticket_id, order_id, topic, message, status, created_at FROM support_tickets WHERE user_id = ? ORDER BY id DESC",
+            (uid,),
+        ).fetchall()
+    return jsonify({
+        "ok": True,
+        "message": f"Ticket {ticket_id} submitted. Support typically responds within 24 hours.",
+        "ticket_id": ticket_id,
+        "tickets": [dict(r) for r in rows],
+    }), 201
+
+
 @app.route("/api/checkout", methods=["POST"])
 def checkout():
     uid = session.get("user_id")
@@ -696,22 +1080,19 @@ def checkout():
 
     owner = get_owner_key()
     data = request.get_json(silent=True) or {}
-    name = str(data.get("name", "")).strip()
-    phone = str(data.get("phone", "")).strip()
-    pin = str(data.get("pincode", "")).strip()
-    address = str(data.get("address", "")).strip()
-    city = str(data.get("city", "")).strip()
-    state = str(data.get("state", "")).strip()
-    payment_method = str(data.get("payment_method", "COD")).strip()
+    cleaned, v_err = validate_address_fields(data)
+    if v_err:
+        return jsonify({"ok": False, "message": v_err}), 400
 
-    if len(name) < 2:
-        return jsonify({"ok": False, "message": "Enter a valid full name."}), 400
-    if not re.fullmatch(r"[6-9]\d{9}", phone):
-        return jsonify({"ok": False, "message": "Enter a valid 10-digit Indian mobile number."}), 400
-    if not re.fullmatch(r"\d{6}", pin):
-        return jsonify({"ok": False, "message": "Enter a valid 6-digit Indian pincode."}), 400
-    if len(address) < 6 or len(city) < 2 or len(state) < 2:
-        return jsonify({"ok": False, "message": "Please complete your full delivery address."}), 400
+    name = cleaned["full_name"]
+    phone = cleaned["phone"]
+    pin = cleaned["pincode"]
+    address = cleaned["address"]
+    city = cleaned["city"]
+    state = cleaned["state"]
+    save_address = bool(data.get("save_address", False))
+    payment_method = str(data.get("payment_method", "COD")).strip()
+    saved_new_address = False
 
     try:
         with get_conn() as conn:
@@ -779,6 +1160,19 @@ def checkout():
                     VALUES (?, ?, ?, ?, ?, ?, ?)
                 """, (order_id, item["product_id"], item["name"], item["size"], item["color"], item["price"], item["qty"]))
 
+            if save_address:
+                dup = conn.execute(
+                    "SELECT 1 FROM addresses WHERE user_id = ? AND LOWER(address) = LOWER(?) AND pincode = ? AND phone = ?",
+                    (uid, address, pin, phone),
+                ).fetchone()
+                if not dup:
+                    cnt = conn.execute("SELECT COUNT(*) AS c FROM addresses WHERE user_id = ?", (uid,)).fetchone()["c"]
+                    conn.execute("""
+                        INSERT INTO addresses (user_id, label, full_name, phone, pincode, address, city, state, is_default, created_at)
+                        VALUES (?, 'Home', ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, (uid, name, phone, pin, address, city, state, 1 if cnt == 0 else 0, now_str))
+                    saved_new_address = True
+
             conn.execute("DELETE FROM cart_items WHERE session_id = ?", (owner,))
             conn.commit()
     except OutOfStockError as exc:
@@ -807,6 +1201,8 @@ def checkout():
         "total": cart["total"],
         "promo_code": cart["promo_code"],
         "items": cart["items"],
+        "saved_address": saved_new_address,
+        "account_url": "/account#orders",
     }
     return jsonify({"ok": True, "order": order}), 201
 
@@ -832,6 +1228,35 @@ def list_orders():
             d["items"] = [dict(it) for it in items]
             result.append(d)
     return jsonify({"auth_required": False, "orders": result})
+
+
+@app.route("/api/orders/<order_id>/cancel", methods=["POST"])
+def cancel_order(order_id):
+    uid, err = require_auth_json()
+    if err:
+        return err
+    owner = get_owner_key()
+    with get_conn() as conn:
+        cur = conn.execute(
+            "UPDATE orders SET status = 'Cancelled', payment_status = 'Cancelled' WHERE order_id = ? AND (user_id = ? OR session_id = ?) AND status = 'Confirmed'",
+            (order_id, uid, owner),
+        )
+        if cur.rowcount == 0:
+            exists = conn.execute(
+                "SELECT status FROM orders WHERE order_id = ? AND (user_id = ? OR session_id = ?)",
+                (order_id, uid, owner),
+            ).fetchone()
+            if not exists:
+                return jsonify({"ok": False, "message": "Order not found."}), 404
+            return jsonify({"ok": False, "message": f"Order cannot be cancelled (current status: {exists['status']})."}), 409
+
+        items = conn.execute(
+            "SELECT product_id, qty FROM order_items WHERE order_id = ?", (order_id,)
+        ).fetchall()
+        for it in items:
+            conn.execute("UPDATE products SET stock = stock + ? WHERE id = ?", (it["qty"], it["product_id"]))
+        conn.commit()
+    return jsonify({"ok": True, "message": f"Order {order_id} cancelled and stock restored."})
 
 
 if __name__ == "__main__":

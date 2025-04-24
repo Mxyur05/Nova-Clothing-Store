@@ -181,6 +181,43 @@ def init_db():
                 email TEXT UNIQUE NOT NULL,
                 subscribed_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS addresses (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                label TEXT NOT NULL DEFAULT 'Home',
+                full_name TEXT NOT NULL,
+                phone TEXT NOT NULL,
+                pincode TEXT NOT NULL,
+                address TEXT NOT NULL,
+                city TEXT NOT NULL,
+                state TEXT NOT NULL,
+                is_default INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(user_id) REFERENCES users(id)
+            );
+
+            CREATE TABLE IF NOT EXISTS support_tickets (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ticket_id TEXT UNIQUE NOT NULL,
+                user_id INTEGER NOT NULL,
+                order_id TEXT DEFAULT '',
+                topic TEXT NOT NULL,
+                message TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'Open',
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(user_id) REFERENCES users(id)
+            );
+
+            CREATE TABLE IF NOT EXISTS user_settings (
+                user_id INTEGER PRIMARY KEY,
+                email_order_updates INTEGER NOT NULL DEFAULT 1,
+                drop_alerts INTEGER NOT NULL DEFAULT 1,
+                default_payment TEXT NOT NULL DEFAULT 'COD',
+                preferred_size TEXT NOT NULL DEFAULT 'M',
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY(user_id) REFERENCES users(id)
+            );
         """)
 
         order_cols = {r["name"] for r in conn.execute("PRAGMA table_info(orders)").fetchall()}
