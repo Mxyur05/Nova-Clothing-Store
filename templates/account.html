@@ -1,0 +1,352 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#111214" />
+  <title>My Account — Nova: Clothing Store</title>
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='img/favicon.svg') }}" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css') }}" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/account.css') }}" />
+</head>
+<body class="acc-body">
+  <header class="header">
+    <div class="container nav-wrap">
+      <a href="{{ url_for('index') }}" class="brand">NOVA<span>.</span></a>
+      <nav class="nav-actions">
+        <a href="{{ url_for('index') }}" class="icon-btn link-pill">← Back to Store</a>
+        <form method="post" action="{{ url_for('logout') }}" class="inline-form">
+          <button type="submit" class="icon-btn">Logout</button>
+        </form>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container acc-layout">
+    <aside class="acc-sidebar" aria-label="Account navigation">
+      <div class="acc-user-card">
+        <div id="accAvatar" class="acc-avatar">{{ user.first_name[0]|upper }}</div>
+        <div class="acc-user-meta">
+          <strong id="accSideName">{{ user.name }}</strong>
+          <span>{{ user.email }}</span>
+        </div>
+      </div>
+
+      <nav class="acc-tabs" role="tablist">
+        <button type="button" class="acc-tab active" data-tab="orders" role="tab">
+          <span>Orders</span>
+          <span id="statOrdersBadge" class="acc-count">0</span>
+        </button>
+        <button type="button" class="acc-tab" data-tab="addresses" role="tab">
+          <span>Addresses</span>
+          <span id="statAddressesBadge" class="acc-count">0</span>
+        </button>
+        <button type="button" class="acc-tab" data-tab="help" role="tab">
+          <span>Help &amp; Support</span>
+          <span id="statTicketsBadge" class="acc-count">0</span>
+        </button>
+        <button type="button" class="acc-tab" data-tab="settings" role="tab">
+          <span>Settings</span>
+        </button>
+        <button type="button" class="acc-tab" data-tab="about" role="tab">
+          <span>About</span>
+        </button>
+      </nav>
+    </aside>
+
+    <section class="acc-content">
+      <!-- ORDERS -->
+      <div id="panel-orders" class="acc-panel">
+        <div class="acc-panel-head">
+          <div>
+            <h1>My Orders</h1>
+            <p class="muted">Track your COD orders, view delivery addresses, or cancel unshipped orders.</p>
+          </div>
+          <a href="{{ url_for('index') }}#catalog" class="ghost-btn">Continue Shopping</a>
+        </div>
+        <div id="accOrdersList" class="acc-list">
+          <p class="muted">Loading your orders...</p>
+        </div>
+      </div>
+
+      <!-- ADDRESSES -->
+      <div id="panel-addresses" class="acc-panel hidden">
+        <div class="acc-panel-head">
+          <div>
+            <h1>Saved Addresses</h1>
+            <p class="muted">Manage delivery addresses for one-click auto-fill at checkout.</p>
+          </div>
+          <button type="button" id="showAddrFormBtn" class="cta-btn">+ Add Address</button>
+        </div>
+
+        <form id="addrForm" class="acc-card acc-form hidden">
+          <div class="acc-card-head">
+            <h3 id="addrFormTitle">Add New Address</h3>
+            <button type="button" id="cancelAddrEditBtn" class="link-reset">Cancel</button>
+          </div>
+          <input type="hidden" id="addrId" value="" />
+          <div class="two-col">
+            <label class="acc-field">Label
+              <select id="addrLabel">
+                <option value="Home">Home</option>
+                <option value="Work">Work</option>
+                <option value="Other">Other</option>
+              </select>
+            </label>
+            <label class="acc-field">Full Name
+              <input id="addrName" type="text" placeholder="Receiver full name" required />
+            </label>
+          </div>
+          <div class="two-col">
+            <label class="acc-field">10-digit Mobile
+              <input id="addrPhone" type="tel" maxlength="10" pattern="[6-9][0-9]{9}" placeholder="9876543210" required />
+            </label>
+            <label class="acc-field">6-digit Pincode
+              <input id="addrPin" type="text" maxlength="6" pattern="[0-9]{6}" placeholder="421301" required />
+            </label>
+          </div>
+          <label class="acc-field">Street Address
+            <input id="addrLine" type="text" placeholder="Flat, Building, Street, Locality" required />
+          </label>
+          <div class="two-col">
+            <label class="acc-field">City
+              <input id="addrCity" type="text" placeholder="City" required />
+            </label>
+            <label class="acc-field">State
+              <input id="addrState" type="text" placeholder="State" required />
+            </label>
+          </div>
+          <label class="acc-check">
+            <input id="addrDefault" type="checkbox" />
+            Set as default delivery address
+          </label>
+          <p id="addrError" class="err-msg hidden"></p>
+          <div class="acc-form-actions">
+            <button type="submit" id="saveAddrBtn" class="cta-btn">Save Address</button>
+          </div>
+        </form>
+
+        <div id="accAddressesList" class="acc-addr-grid">
+          <p class="muted">Loading saved addresses...</p>
+        </div>
+      </div>
+
+      <!-- HELP & SUPPORT -->
+      <div id="panel-help" class="acc-panel hidden">
+        <div class="acc-panel-head">
+          <div>
+            <h1>Help &amp; Support</h1>
+            <p class="muted">Quick answers and direct support requests tied to your orders.</p>
+          </div>
+        </div>
+
+        <div class="acc-card">
+          <h3>Frequently Asked Questions</h3>
+          <div class="faq-list">
+            <details class="faq-item" open>
+              <summary>Why is there a limit of 4 units per product?</summary>
+              <p>To prevent fake bulk Cash on Delivery bookings and keep popular drops fair. You can still buy up to {{ max_per_product }} units of each different style in the same order.</p>
+            </details>
+            <details class="faq-item">
+              <summary>Why do UPI, Card, Net Banking, and Wallets show HTTP 503?</summary>
+              <p>This showcase runs without live merchant gateway keys. Online methods intentionally return <code>HTTP 503</code> to demonstrate graceful failure recovery while Cash on Delivery completes real SQLite transactions.</p>
+            </details>
+            <details class="faq-item">
+              <summary>How do shipping charges and promo codes work?</summary>
+              <p>Shipping is free when your net bag value (after promo discount) is ₹1,999 or higher; flat ₹99 below that. Codes: <code>NOVA10</code> (10% off) and <code>FIRST200</code> (₹200 off ₹1,499+).</p>
+            </details>
+            <details class="faq-item">
+              <summary>Can I cancel an order after placing it?</summary>
+              <p>Yes — open the <strong>Orders</strong> tab and tap <strong>Cancel Order</strong> on any order with status <code>Confirmed</code>. Inventory is restored to stock automatically.</p>
+            </details>
+          </div>
+        </div>
+
+        <form id="ticketForm" class="acc-card acc-form">
+          <h3>Raise a Support Request</h3>
+          <div class="two-col">
+            <label class="acc-field">Topic
+              <select id="ticketTopic">
+                <option value="Order Status">Order Status</option>
+                <option value="Size Exchange">Size Exchange</option>
+                <option value="Address Change">Address Change</option>
+                <option value="Payment / COD">Payment / COD</option>
+                <option value="Other">Other</option>
+              </select>
+            </label>
+            <label class="acc-field">Related Order (optional)
+              <select id="ticketOrderId">
+                <option value="">No specific order</option>
+              </select>
+            </label>
+          </div>
+          <label class="acc-field">How can we help?
+            <textarea id="ticketMessage" rows="3" placeholder="Describe your question or issue (min 10 characters)..." required></textarea>
+          </label>
+          <p id="ticketError" class="err-msg hidden"></p>
+          <div class="acc-form-actions">
+            <button type="submit" id="submitTicketBtn" class="cta-btn">Submit Ticket</button>
+            <span class="muted">Demo desk: support@novastore.in · Mon–Sat, 10 AM – 7 PM IST</span>
+          </div>
+        </form>
+
+        <div class="acc-card">
+          <h3>Your Support Tickets</h3>
+          <div id="accTicketsList" class="acc-list" style="margin-top:10px;">
+            <p class="muted">Loading tickets...</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- SETTINGS -->
+      <div id="panel-settings" class="acc-panel hidden">
+        <div class="acc-panel-head">
+          <div>
+            <h1>Account Settings</h1>
+            <p class="muted">Update your profile details, preferences, and password.</p>
+          </div>
+        </div>
+
+        <form id="profileForm" class="acc-card acc-form">
+          <h3>Profile Information</h3>
+          <div class="two-col">
+            <label class="acc-field">Full Name
+              <input id="profName" type="text" required />
+            </label>
+            <label class="acc-field">Mobile Number (optional)
+              <input id="profPhone" type="tel" maxlength="10" placeholder="10-digit Indian mobile" />
+            </label>
+          </div>
+          <label class="acc-field">Email Address (account login)
+            <input id="profEmail" type="email" readonly />
+          </label>
+          <p id="profMsg" class="acc-inline-msg hidden"></p>
+          <div class="acc-form-actions">
+            <button type="submit" class="cta-btn">Save Profile</button>
+          </div>
+        </form>
+
+        <form id="prefsForm" class="acc-card acc-form">
+          <h3>Shopping Preferences</h3>
+          <div class="two-col">
+            <label class="acc-field">Preferred Apparel Size
+              <select id="prefSize">
+                <option value="XS">XS</option>
+                <option value="S">S</option>
+                <option value="M">M</option>
+                <option value="L">L</option>
+                <option value="XL">XL</option>
+                <option value="XXL">XXL</option>
+              </select>
+            </label>
+            <label class="acc-field">Default Payment Method
+              <input type="text" value="Cash on Delivery (COD)" readonly />
+            </label>
+          </div>
+          <label class="acc-check">
+            <input id="prefOrderUpdates" type="checkbox" checked />
+            Email order confirmation and dispatch updates
+          </label>
+          <label class="acc-check">
+            <input id="prefDropAlerts" type="checkbox" checked />
+            Notify me about new drops and season clearance sales
+          </label>
+          <p id="prefsMsg" class="acc-inline-msg hidden"></p>
+          <div class="acc-form-actions">
+            <button type="submit" class="cta-btn">Save Preferences</button>
+          </div>
+        </form>
+
+        <form id="passwordForm" class="acc-card acc-form">
+          <h3>Change Password</h3>
+          <p id="demoPwNote" class="online-hint hidden">Shared demo account (<code>{{ demo_email }}</code>): password updates are locked so recruiters can always sign in.</p>
+          <label class="acc-field">Current Password
+            <input id="pwCurrent" type="password" placeholder="Enter current password" required />
+          </label>
+          <div class="two-col">
+            <label class="acc-field">New Password
+              <input id="pwNew" type="password" minlength="6" placeholder="Min 6 characters" required />
+            </label>
+            <label class="acc-field">Confirm New Password
+              <input id="pwConfirm" type="password" minlength="6" placeholder="Re-enter new password" required />
+            </label>
+          </div>
+          <p id="pwMsg" class="acc-inline-msg hidden"></p>
+          <div class="acc-form-actions">
+            <button type="submit" id="savePwBtn" class="cta-btn">Update Password</button>
+          </div>
+        </form>
+
+        <div class="acc-card">
+          <h3>Quick Actions</h3>
+          <div class="acc-quick-actions">
+            <button type="button" id="clearWishBtn" class="ghost-btn">Clear Saved Wishlist</button>
+            <form method="post" action="{{ url_for('logout') }}" class="inline-form">
+              <button type="submit" class="card-remove-btn" style="padding:10px 18px;border-radius:999px;">Sign Out</button>
+            </form>
+          </div>
+        </div>
+      </div>
+
+      <!-- ABOUT -->
+      <div id="panel-about" class="acc-panel hidden">
+        <div class="acc-panel-head">
+          <div>
+            <h1>About Nova: Clothing Store</h1>
+            <p class="muted">Account overview, technical architecture, and project details.</p>
+          </div>
+        </div>
+
+        <div class="acc-stats-grid">
+          <div class="acc-stat-box">
+            <strong id="aboutStatOrders">0</strong>
+            <span>Orders Placed</span>
+          </div>
+          <div class="acc-stat-box">
+            <strong id="aboutStatAddresses">0</strong>
+            <span>Saved Addresses</span>
+          </div>
+          <div class="acc-stat-box">
+            <strong id="aboutStatWishlist">0</strong>
+            <span>Saved Items</span>
+          </div>
+          <div class="acc-stat-box">
+            <strong id="aboutStatMember">—</strong>
+            <span>Member Since</span>
+          </div>
+        </div>
+
+        <div class="acc-card">
+          <h3>Project Overview</h3>
+          <p class="muted" style="margin-top:6px;">
+            Nova is a Semester 4 full-stack apparel storefront showcasing end-to-end backend discipline and mobile-first UX — complete with 28 seeded products across 4 sections, inline quantity steppers, a strict 4-unit per-product cap, hashed session auth, saved addresses, atomic stock updates on checkout and cancellation, support ticketing, and simulated HTTP 503 payment-gateway outage recovery.
+          </p>
+          <table class="info-table">
+            <thead><tr><th>Layer</th><th>Technology</th></tr></thead>
+            <tbody>
+              <tr><td>Backend API &amp; Auth</td><td>Python 3, Flask, Werkzeug password hashing, HttpOnly sessions</td></tr>
+              <tr><td>Database</td><td>SQLite 3 (WAL-safe schema, foreign keys, atomic transactions)</td></tr>
+              <tr><td>Frontend UI</td><td>Jinja2 templates, responsive CSS Grid/Flexbox, Vanilla ES6+ JS</td></tr>
+              <tr><td>Visual Assets</td><td>Inline parameterized SVG garment renderer &amp; custom monochrome icon</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="acc-card">
+          <h3>Credits &amp; Links</h3>
+          <p class="muted" style="margin-top:6px;">
+            Built by <strong>Mayur Bipin Mishra</strong> (<a href="https://github.com/Mxyur05/Nova-Clothing-Store" target="_blank" rel="noopener noreferrer">@Mxyur05</a>) · MIT License · App Build v1.4 (SS25 Showcase)
+          </p>
+          <div class="acc-quick-actions" style="margin-top:12px;">
+            <a href="https://github.com/Mxyur05/Nova-Clothing-Store" target="_blank" rel="noopener noreferrer" class="cta-btn">View GitHub Repository</a>
+            <a href="{{ url_for('index') }}" class="ghost-btn">Return to Storefront</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+  <script src="{{ url_for('static', filename='js/account.js') }}"></script>
+</body>
+</html>
