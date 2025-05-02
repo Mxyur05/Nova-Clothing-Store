@@ -24,7 +24,7 @@
         <button id="wishOpenBtn" class="icon-btn" type="button">Saved <span id="wishBadge" class="badge">0</span></button>
         <button id="cartOpenBtn" class="icon-btn primary-btn" type="button">Bag <span id="cartBadge" class="badge dark">0</span></button>
         {% if user %}
-          <span class="user-pill" title="{{ user.email }}">Hi, {{ user.first_name }}</span>
+          <a href="{{ url_for('account') }}" class="user-pill user-pill-link" title="Open My Account ({{ user.email }})">Hi, {{ user.first_name }}<span class="hide-xs"> · Account</span></a>
           <form method="post" action="{{ url_for('logout') }}" class="inline-form">
             <button type="submit" class="icon-btn">Logout</button>
           </form>
@@ -164,7 +164,11 @@
         <h4>Account &amp; Info</h4>
         <ul>
           {% if user %}
-            <li><button type="button" class="footer-link" id="footerOrdersLink">Order History</button></li>
+            <li><a href="{{ url_for('account') }}#orders" class="footer-link">My Orders</a></li>
+            <li><a href="{{ url_for('account') }}#addresses" class="footer-link">Saved Addresses</a></li>
+            <li><a href="{{ url_for('account') }}#help" class="footer-link">Help &amp; Support</a></li>
+            <li><a href="{{ url_for('account') }}#settings" class="footer-link">Account Settings</a></li>
+            <li><a href="{{ url_for('account') }}#about" class="footer-link">About Nova</a></li>
           {% else %}
             <li><a href="{{ url_for('login') }}" class="footer-link">Sign In</a></li>
             <li><a href="{{ url_for('register') }}" class="footer-link">Create Account</a></li>
@@ -254,6 +258,12 @@
     <div id="checkoutFormWrap" class="hidden">
       <h2>Checkout</h2>
       <div id="checkoutSummary" class="co-summary"></div>
+
+      <div id="savedAddrPickerWrap" class="saved-addr-box hidden">
+        <label for="savedAddrSelect"><strong>Use saved address</strong></label>
+        <select id="savedAddrSelect"></select>
+      </div>
+
       <form id="checkoutForm" class="co-form">
         <input id="coName" type="text" placeholder="Full Name" required />
         <div class="two-col">
@@ -265,6 +275,11 @@
           <input id="coCity" type="text" placeholder="City" required />
           <input id="coState" type="text" placeholder="State" required />
         </div>
+
+        <label class="save-addr-check">
+          <input id="coSaveAddress" type="checkbox" checked />
+          Save this address to my account for faster checkout
+        </label>
 
         <fieldset class="pay-fieldset">
           <legend>Payment Method</legend>

@@ -49,6 +49,7 @@ const state = {
   priceMaxBound: 3000,
   maxPerProduct: 4,
   user: null,
+  savedAddresses: [],
   allProducts: [],
   products: [],
   sectionsMeta: [],
@@ -440,6 +441,44 @@ async function refreshAllProducts() {
   }
 }
 
+async function loadSavedAddresses() {
+  if (!state.user) {
+    state.savedAddresses = [];
+    return;
+  }
+  const { ok, data } = await api("/api/addresses");
+  if (ok) state.savedAddresses = data.addresses || [];
+}
+
+function applyAddressToForm(addr) {
+  if (!addr) return;
+  document.getElementById("coName").value = addr.full_name || "";
+  document.getElementById("coPhone").value = addr.phone || "";
+  document.getElementById("coPin").value = addr.pincode || "";
+  document.getElementById("coAddress").value = addr.address || "";
+  document.getElementById("coCity").value = addr.city || "";
+  document.getElementById("coState").value = addr.state || "";
+}
+
+function renderSavedAddressPicker() {
+  const wrap = document.getElementById("savedAddrPickerWrap");
+  const select = document.getElementById("savedAddrSelect");
+  if (!state.savedAddresses.length) {
+    wrap.classList.add("hidden");
+    return;
+  }
+  wrap.classList.remove("hidden");
+  select.innerHTML = state.savedAddresses.map(a =>
+    `<option value="${a.id}">${esc(a.label)}${a.is_default ? " (Default)" : ""} — ${esc(a.full_name)}, ${esc(a.city)} (${esc(a.pincode)})</option>`
+  ).join("") + `<option value="new">+ Enter a different address</option>`;
+
+  const def = state.savedAddresses.find(a => a.is_default) || state.savedAddresses[0];
+  select.value = String(def.id);
+  if (!document.getElementById("coAddress").value) {
+    applyAddressToForm(def);
+  }
+}
+
 async function addCartItem(productId, size, color, qty = 1) {
   const { ok, data } = await api("/api/cart", {
     method: "POST",
@@ -708,6 +747,8 @@ function openCheckout() {
   if (!nEl.value) nEl.value = state.user.name || "";
   if (!pEl.value && state.user.phone) pEl.value = state.user.phone;
 
+  renderSavedAddressPicker();
+
   document.getElementById("checkoutSummary").innerHTML =
     `<strong>${state.cart.count} item(s)</strong> · Subtotal ${inr(state.cart.subtotal)}` +
     (state.cart.discount ? ` · Discount -${inr(state.cart.discount)}` : "") +
@@ -748,6 +789,7 @@ async function submitCheckout(e) {
       address: document.getElementById("coAddress").value.trim(),
       city: document.getElementById("coCity").value.trim(),
       state: document.getElementById("coState").value.trim(),
+      save_address: Boolean(document.getElementById("coSaveAddress")?.checked),
       payment_method: payMethod,
     }),
   });
@@ -778,7 +820,7 @@ async function submitCheckout(e) {
   document.getElementById("checkoutForm").reset();
   document.getElementById("promoInput").value = "";
   document.getElementById("promoMsg").textContent = "";
-  await Promise.all([refreshCart(), refreshOrdersBadge(), loadProducts(), refreshAllProducts()]);
+  await Promise.all([refreshCart(), refreshOrdersBadge(), loadProducts(), refreshAllProducts(), loadSavedAddresses()]);
 
   document.getElementById("checkoutFormWrap").classList.add("hidden");
   const receipt = document.getElementById("orderReceipt");
@@ -791,8 +833,12 @@ async function submitCheckout(e) {
       ${o.items.map(it => `<div>${esc(it.name)} (${esc(it.size)}) × ${it.qty} — <strong>${inr(it.line_total)}</strong></div>`).join("")}
       <div style="margin-top:10px;border-top:1px solid #d5d9e0;padding-top:8px;"><strong>Pay on Delivery: ${inr(o.total)}</strong></div>
       <div class="muted" style="margin-top:6px;">Ship to: ${esc(o.address)}, ${esc(o.city)}, ${esc(o.state)} - ${esc(o.pincode)} · Ph: ${esc(o.phone)}</div>
+      ${o.saved_address ? `<div class="accent-text" style="margin-top:6px;font-size:0.82rem;font-weight:700;">✓ Address saved to your account for faster checkout.</div>` : ""}
     </div>
-    <button type="button" class="cta-btn full" style="margin-top:16px;" data-close="all">Continue Shopping</button>`;
+    <div class="receipt-actions">
+      <a href="${esc(o.account_url || "/account#orders")}" class="cta-btn">View Order in My Account</a>
+      <button type="button" class="ghost-btn" data-close="all">Continue Shopping</button>
+    </div>`;
   receipt.querySelector("[data-close]").addEventListener("click", closeAll);
 }
 
@@ -816,20 +862,27 @@ async function openOrders() {
   if (!state.user || (ok && data.auth_required)) {
     listEl.innerHTML = `
       <div class="order-card">
-        <p style="margin-bottom:12px;">Sign in to view your past COD orders and delivery receipts.</p>
-        <a href="/login" class="cta-btn">Sign In</a>
+        <p style="margin-bottom:12px;">Sign in to view your past COD orders, saved addresses, help tickets, and settings.</p>
+        <a href="/login?next=/account" class="cta-btn">Sign In</a>
       </div>`;
-  } else if (!ok || !data.orders.length) {
-    listEl.innerHTML = `<p class="muted">No orders yet. Add items to your bag and check out via COD.</p>`;
   } else {
-    document.getElementById("orderBadge").textContent = data.orders.length;
-    listEl.innerHTML = data.orders.map(o => `
-      <div class="order-card">
-        <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;"><strong>${esc(o.order_id)}</strong><span>${esc(o.created_at)}</span></div>
-        <div class="muted" style="margin:3px 0 8px;">${esc(o.payment_method)} · ${esc(o.payment_status)} · ${esc(o.status)}</div>
-        ${o.items.map(it => `<div>${esc(it.product_name)} (${esc(it.size)}) × ${it.qty}</div>`).join("")}
-        <div style="margin-top:8px;"><strong>${inr(o.total)}</strong> — ${esc(o.city)} (${esc(o.pincode)})</div>
-      </div>`).join("");
+    const topBar = `
+      <div class="orders-account-bar">
+        <span>Need addresses, order cancellation, help, or settings?</span>
+        <a href="/account#orders" class="ghost-btn" style="padding:6px 14px;font-size:0.82rem;">Open My Account →</a>
+      </div>`;
+    if (!ok || !data.orders.length) {
+      listEl.innerHTML = topBar + `<p class="muted">No orders yet. Add items to your bag and check out via COD.</p>`;
+    } else {
+      document.getElementById("orderBadge").textContent = data.orders.length;
+      listEl.innerHTML = topBar + data.orders.map(o => `
+        <div class="order-card">
+          <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;"><strong>${esc(o.order_id)}</strong><span>${esc(o.created_at)}</span></div>
+          <div class="muted" style="margin:3px 0 8px;">${esc(o.payment_method)} · ${esc(o.payment_status)} · <strong>${esc(o.status)}</strong></div>
+          ${o.items.map(it => `<div>${esc(it.product_name)} (${esc(it.size)}) × ${it.qty}</div>`).join("")}
+          <div style="margin-top:8px;"><strong>${inr(o.total)}</strong> — ${esc(o.city)} (${esc(o.pincode)})</div>
+        </div>`).join("");
+    }
   }
   openLayer("ordersModal");
 }
@@ -855,6 +908,7 @@ async function init() {
   if (meRes.ok) {
     state.user = meRes.data.user;
     state.maxPerProduct = meRes.data.max_per_product || 4;
+    if (state.user) await loadSavedAddresses();
   }
 
   if (healthRes.ok) {
@@ -895,6 +949,20 @@ async function init() {
   renderCatalog();
   renderSalePicks();
   renderCartUI();
+
+  document.getElementById("savedAddrSelect").addEventListener("change", e => {
+    const val = e.target.value;
+    if (val === "new") {
+      document.getElementById("coAddress").value = "";
+      document.getElementById("coPin").value = "";
+      document.getElementById("coCity").value = "";
+      document.getElementById("coState").value = "";
+      document.getElementById("coPin").focus();
+      return;
+    }
+    const found = state.savedAddresses.find(a => a.id === Number(val));
+    if (found) applyAddressToForm(found);
+  });
 
   document.getElementById("searchInput").addEventListener("input", e => {
     clearTimeout(searchTimer);
@@ -957,8 +1025,6 @@ async function init() {
   document.querySelectorAll("[data-info]").forEach(btn => {
     btn.addEventListener("click", () => openInfoModal(btn.dataset.info));
   });
-  const footerOrdersLink = document.getElementById("footerOrdersLink");
-  if (footerOrdersLink) footerOrdersLink.addEventListener("click", openOrders);
 
   document.getElementById("newsletterForm").addEventListener("submit", async e => {
     e.preventDefault();
