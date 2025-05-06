@@ -5,7 +5,7 @@
 ![SQLite](https://img.shields.io/badge/SQLite-3-374151?style=flat&logo=sqlite&logoColor=white)
 ![JavaScript](https://img.shields.io/badge/JavaScript-ES6+-555c68?style=flat&logo=javascript&logoColor=white)
 
-A Semester 4 full-stack apparel storefront built with Python (Flask), SQLite, Jinja2 templates, mobile-first responsive CSS, and Vanilla JavaScript. Features 28 seeded products across 4 sections, inline card quantity steppers (`− qty +` and `Remove`), a strict **4-unit per-product per-user cap**, hashed session authentication, login-gated transactional Cash on Delivery (COD) checkout, atomic inventory checks, a live season sale showcase, newsletter persistence, and graceful HTTP `503` payment-gateway outage handling.
+A Semester 4 full-stack apparel storefront built with Python (Flask), SQLite, Jinja2 templates, mobile-first responsive CSS, and Vanilla JavaScript. Features 28 seeded products across 4 sections, inline card quantity steppers (`− qty +` and `Remove`), a strict **4-unit per-product per-user cap**, hashed session authentication, a full **`/account` User Portal** (**Orders, Addresses, Help & Support, Settings, About**), login-gated transactional Cash on Delivery (COD) checkout, atomic inventory checks + cancellation restocking, a live season sale showcase, newsletter persistence, and graceful HTTP `503` payment-gateway outage handling.
 
 > **Showcase Note:** No live merchant gateway is attached. **Cash on Delivery (COD)** completes end-to-end SQLite transactions with stock decrement and receipts. Online options (**UPI, Card, Net Banking, Wallets**) intentionally return **HTTP `503 Service Unavailable`** to demonstrate resilient failure UX with zero bag loss and one-click fallback to COD.
 
@@ -15,14 +15,13 @@ A Semester 4 full-stack apparel storefront built with Python (Flask), SQLite, Ji
 
 | Area | Details |
 | --- | --- |
+| **User Account Portal (`/account`)** | Five dedicated tabs with hash deep-linking (`#orders`, `#addresses`, `#help`, `#settings`, `#about`): track or cancel `Confirmed` orders (with atomic stock restoration), manage saved delivery addresses (CRUD + default), raise SQLite-backed support tickets linked to orders, edit profile/preferences/password (demo password safely locked), and inspect live account stats + architecture details. |
 | **User Auth & Cart Sync** | Dedicated `/login`, `/register`, and `POST /logout` flows using Werkzeug password hashing (`scrypt`/`pbkdf2`), `HttpOnly` signed sessions, and safe `next` redirects. Guest bags and wishlists automatically merge into the user account on sign-in. |
-| **Login-Gated Checkout** | Guests can browse, filter, and manage their bag freely, but checking out opens a Sign In Required gate (and `POST /api/checkout` enforces `401 Unauthorized` server-side). After signing in via `?checkout=1`, checkout opens automatically. |
-| **4-Per-Product Cap & Inline Controls** | Clicking **Add to Bag** flips directly into `− qty +` and `Remove` controls on product cards, sale cards, and Quick View. Users can shop across any number of products, capped at **4 units per product per user** (enforced in `POST /api/cart`, `PATCH /api/cart/<id>`, `POST /api/checkout`, and guest-to-account merge). |
+| **Login-Gated Checkout** | Guests can browse, filter, and manage their bag freely, while checkout opens a Sign In Required gate (`401 Unauthorized` server-side). Signed-in users get saved-address auto-fill and an optional "Save address" checkbox on checkout. |
+| **4-Per-Product Cap & Inline Controls** | Clicking **Add to Bag** flips directly into `− qty +` and `Remove` controls on product cards, sale cards, and Quick View. Users can shop across any number of products, capped at **4 units per product per user** across backend APIs and guest merge. |
 | **Sectioned Catalog (28 Items)** | **Men (7)**, **Women (7)**, **Unisex (7)**, and **Accessories (7)** shelves with section tiles, inline SVG garment renders, swatch switching, Quick View modal, live search, max-price slider, and 6 sort modes. |
-| **Handset-Friendly Mobile UX** | 2-column shopping grid on phones (`<= 640px`), swipeable category pills, stacked touch-friendly stepper/Remove buttons, bottom-sheet modals, `100dvh` drawers with safe-area padding, and `16px` mobile inputs to avoid auto-zoom. |
-| **Sale Section, Promos & Trust Bar** | Top-markdown showcase pulled dynamically from SQLite (up to 37% off), one-click Copy promo cards (`NOVA10` for 10% off; `FIRST200` for Rs. 200 off orders >= Rs. 1,499), and shipping/quality/exchange policy cards. |
-| **Atomic Checkout & Hardening** | Validates Indian 10-digit mobile numbers and 6-digit pincodes, computes all totals strictly server-side from DB prices, performs atomic `stock >= qty` updates (rolling back with `409 Conflict` if short), sanitizes integer inputs, and sends `nosniff` / `DENY` security headers. |
-| **Full Footer & Newsletter** | Multi-column black footer with section jumps, live policy/size-guide modals, and SQLite-backed email drop alerts (`POST /api/newsletter`). |
+| **Handset-Friendly Mobile UX** | 2-column shopping grid on phones (`<= 640px`), swipeable category pills & account tabs, stacked stepper/Remove buttons, bottom-sheet modals, `100dvh` drawers with safe-area padding, and `16px` mobile inputs. |
+| **Sale Section, Promos & Footer** | Top-markdown showcase pulled dynamically from SQLite (up to 37% off), Copy promo cards (`NOVA10` for 10% off; `FIRST200` for Rs. 200 off orders >= Rs. 1,499), trust strip, and multi-column black footer with SQLite newsletter signups. |
 
 ---
 
@@ -55,46 +54,48 @@ Open `http://127.0.0.1:5050` in your browser. Database tables, 28 products, prom
 
 ### Web Routes
 - `GET /` — Storefront, 28-item catalog, sale band, and footer
-- `GET / POST /login` — Sign-in page (supports `?next=/?checkout=1`)
-- `GET / POST /register` — Registration page (supports `?next=/?checkout=1`)
-- `POST /logout` — Clears user session and starts a fresh guest session
+- `GET /account` — Authenticated user portal (`#orders`, `#addresses`, `#help`, `#settings`, `#about`)
+- `GET / POST /login` · `GET / POST /register` · `POST /logout` — Session authentication
 
 ### JSON Endpoints
-- `GET /api/health` — Database, auth, per-product cap, and simulated gateway status
-- `GET /api/me` — Active user session state and `max_per_product`
-- `GET /api/sections` — Section item counts and starting prices
-- `GET /api/products?section=&search=&max_price=&sort=` — Filtered & sorted catalog
-- `GET /api/products/<id>` — Single product detail
-- `GET /api/cart` · `POST /api/cart` · `PATCH /api/cart/<id>` · `DELETE /api/cart/<id>` · `DELETE /api/cart/product/<id>` — Persistent bag (max 4 units per product)
+- `GET /api/health` · `GET /api/me` · `GET /api/sections`
+- `GET /api/products?section=&search=&max_price=&sort=` · `GET /api/products/<id>`
+- `GET / POST /api/cart` · `PATCH / DELETE /api/cart/<id>` · `DELETE /api/cart/product/<id>`
 - `POST /api/cart/promo` — Server-side validation for `NOVA10` / `FIRST200`
-- `GET /api/wishlist` · `POST /api/wishlist/toggle` — Saved items sync
-- `POST /api/newsletter` — Saves drop-alert email subscribers to SQLite
+- `GET /api/wishlist` · `POST /api/wishlist/toggle` · `POST /api/wishlist/clear`
+- `POST /api/newsletter` — Drop-alert email signup
+- `GET / PATCH /api/account/profile` · `PATCH /api/account/settings` · `POST /api/account/password`
+- `GET / POST /api/addresses` · `PATCH / DELETE /api/addresses/<id>` · `POST /api/addresses/<id>/default`
+- `GET / POST /api/support/tickets` — Order-linked customer help tickets
 - `POST /api/checkout` — Requires auth (`401`), processes COD atomically (`201`), checks stock (`409`), simulates online outage (`503`)
-- `GET /api/orders` — Authenticated user order history
+- `GET /api/orders` · `POST /api/orders/<order_id>/cancel` — User order history & atomic stock-restoring cancellation
 
 ---
 
 ## Project Structure
 
     Nova-Clothing-Store/
-    ├── app.py                  # Flask routes, auth, per-product cap, atomic checkout & API
-    ├── db.py                   # SQLite schema, safe migrations & 28-product seed data
+    ├── app.py                  # Flask routes, auth, account APIs, atomic checkout & cancel
+    ├── db.py                   # SQLite schema (11 tables) & 28-product seed data
     ├── requirements.txt
     ├── LICENSE
     ├── README.md
     ├── templates/
-    │   ├── index.html          # Storefront, sale band, footer & bottom-sheet modals
+    │   ├── index.html          # Storefront, sale band, footer & modals
+    │   ├── account.html        # User portal (Orders, Addresses, Help, Settings, About)
     │   ├── login.html          # Sign-in page
     │   └── register.html       # Account creation page
     └── static/
         ├── img/
-        │   └── favicon.svg     # Monochrome N favicon
+        │   └── favicon.svg
         ├── css/
         │   ├── styles.css      # Light grey + black desktop & handset-first theme
+        │   ├── account.css     # User portal layout & mobile swipeable tabs
         │   └── auth.css        # Login & registration styling
         └── js/
             ├── svg.js          # Inline SVG garment renderer
-            └── app.js          # API client, inline stepper/remove, checkout gate & filters
+            ├── app.js          # Catalog, inline stepper/remove, checkout saved-address picker
+            └── account.js      # User portal client (CRUD, tickets, settings & cancel)
 
 ---
 
