@@ -1,0 +1,14 @@
+Built a full-stack clothing store in Flask + SQLite — then broke its payment gateway on purpose.
+
+Nova: Clothing Store is my Semester 4 showcase designed around real backend guardrails and mobile-first UX instead of static CRUD pages:
+
+- 28 seeded apparel items across Men, Women, Unisex & Accessories (inline parameterized SVG garment renderer, live search, price slider, promo codes NOVA10 & FIRST200)
+- Inline Add to Bag -> (- qty +) / Remove controls with a strict server-enforced 4 units per product per user cap (400 PRODUCT_LIMIT_REACHED) and automatic guest-bag merge on login
+- Simulated HTTP 503 Gateway Unavailable on UPI, Card, Net Banking & Wallets — zero bag loss and one-click fallback to atomic Cash on Delivery (COD) with 409 short-stock protection
+- Full /account User Portal (5 tabs): Orders with atomic stock-restoring cancellation, Addresses CRUD + checkout auto-fill, order-linked Help & Support tickets (SUP-XXXX), Settings (demo password locked at 403), and live About stats
+
+Stack: Python 3, Flask, SQLite (11 tables), Jinja2, Vanilla ES6+ JS, Werkzeug hashing
+Repo: https://github.com/Mxyur05/Nova-Clothing-Store
+Demo login: demo@novastore.in / NovaDemo123
+
+#Flask #Python #SQLite #FullStack #WebDevelopment #BuildInPublic
