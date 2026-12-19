@@ -1,3 +1,7 @@
+
+
+https://github.com/user-attachments/assets/8310b0dc-8f8c-4f8c-9285-89aa64f7a023
+
 # Nova: Clothing Store
 
 ![Python](https://img.shields.io/badge/Python-3.10+-111214?style=flat&logo=python&logoColor=white)
